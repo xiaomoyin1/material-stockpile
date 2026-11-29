@@ -112,14 +112,16 @@ public final class LitematicaBridge {
 
             List<MaterialListEntry> entries = MaterialListUtils.createMaterialListFor(schematic);
             Map<String, Integer> needs = needsFromEntries(entries, 1);
-            // 容器填充物单独一份：和建筑材料分开认领、分开算缺口
-            Map<String, Integer> fillNeeds = ClientConfig.get().countContainerContents
-                    ? collectContainerContents(schematic, schematic.getAreas().keySet())
-                    : Map.of();
+            // 容器填充物单独一份：和建筑材料分开认领、分开算缺口（顺便留样本 NBT 给图标）
+            Map<String, net.minecraft.nbt.CompoundTag> fillSamples = new java.util.LinkedHashMap<>();
+            Map<String, Integer> fillNeeds = new java.util.LinkedHashMap<>();
+            if (ClientConfig.get().countContainerContents) {
+                collectContainerContents(schematic, schematic.getAreas().keySet(),
+                        fillNeeds, fillSamples);
+            }
             if (needs.isEmpty()) {
                 return Outcome.error("这个投影里没有方块（或者只有空气）。");
             }
-
             String relative = relativeToSchematics(directory.resolve(fileName));
             String taskId = cn.materialstockpile.util.FileTaskId.of(relative);
 
@@ -139,7 +141,8 @@ public final class LitematicaBridge {
             }
 
             // 原理图对象只为算材料而来，算完就让它被回收，不挂进 Litematica 的列表
-            return Outcome.ok(ClientOps.task(taskId, name, fileName, needs, fillNeeds, taskBudget()), taskId);
+            return Outcome.ok(ClientOps.task(taskId, name, fileName, needs, fillNeeds,
+                    fillSamples, taskBudget()), taskId);
         } catch (Throwable t) {
             return Outcome.error("从文件取材料时出错：" + t);
         }
@@ -210,8 +213,17 @@ public final class LitematicaBridge {
     public static Map<String, Integer> collectContainerContents(LitematicaSchematic schematic,
                                                                 java.util.Collection<String> regions) {
         Map<String, Integer> items = new java.util.LinkedHashMap<>();
-        if (schematic == null || regions == null || regions.isEmpty()) {
-            return items;
+        collectContainerContents(schematic, regions, items, null);
+        return items;
+    }
+
+    /** 同上，顺便收集「装了东西的潜影盒」的样本 NBT（{@code samples} 可以为 null）。 */
+    public static void collectContainerContents(LitematicaSchematic schematic,
+                                                java.util.Collection<String> regions,
+                                                Map<String, Integer> items,
+                                                Map<String, net.minecraft.nbt.CompoundTag> samples) {
+        if (schematic == null || regions == null || regions.isEmpty() || items == null) {
+            return;
         }
         try {
             for (String region : regions) {
@@ -225,13 +237,12 @@ public final class LitematicaBridge {
                     continue;
                 }
                 for (net.minecraft.nbt.CompoundTag tag : entities.values()) {
-                    cn.materialstockpile.util.ContainerNeeds.countBlockEntity(tag, items);
+                    cn.materialstockpile.util.ContainerNeeds.countBlockEntity(tag, items, samples);
                 }
             }
         } catch (Throwable t) {
             cn.materialstockpile.MaterialStockpile.LOGGER.warn("[备货板] 统计容器填充物失败", t);
         }
-        return items;
     }
 
 
@@ -264,17 +275,14 @@ public final class LitematicaBridge {
         }
 
         Map<String, Integer> needs = needsFromEntries(entries, Math.max(1, list.getMultiplier()));
-        // 容器填充物单独一份：和建筑材料分开认领、分开算缺口
-        Map<String, Integer> fillNeeds = ClientConfig.get().countContainerContents
-                && placement != null && placement.getSchematic() != null
-                ? collectContainerContents(placement.getSchematic(),
-                        placement.getSchematic().getAreas().keySet())
-                : Map.of();
-        if (needs.isEmpty()) {
-            return Outcome.error("算出来 0 种材料：这个投影是空的？");
+        // 容器填充物单独一份：和建筑材料分开认领、分开算缺口（顺便留样本 NBT 给图标）
+        Map<String, net.minecraft.nbt.CompoundTag> fillSamples = new java.util.LinkedHashMap<>();
+        Map<String, Integer> fillNeeds = new java.util.LinkedHashMap<>();
+        if (ClientConfig.get().countContainerContents && placement != null
+                && placement.getSchematic() != null) {
+            collectContainerContents(placement.getSchematic(),
+                    placement.getSchematic().getAreas().keySet(), fillNeeds, fillSamples);
         }
-
-        // 用投影放置的 hashId 当任务 id：同一份投影重复提交会更新同一个任务，不会越点越多
         String taskId = placement != null && placement.getHashId() != null
                 ? placement.getHashId().toString()
                 : UUID.randomUUID().toString();
@@ -285,7 +293,8 @@ public final class LitematicaBridge {
                     ? placement.getName()
                     : "当前投影";
         }
-        return Outcome.ok(ClientOps.task(taskId, name, schematicFileName(placement), needs, fillNeeds, taskBudget()), taskId);
+        return Outcome.ok(ClientOps.task(taskId, name, schematicFileName(placement), needs,
+                fillNeeds, fillSamples, taskBudget()), taskId);
     }
 
     /** 投影放置对应的原理图文件名；内存里建的投影没有文件，返回空串。 */

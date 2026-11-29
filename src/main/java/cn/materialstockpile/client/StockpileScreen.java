@@ -72,6 +72,9 @@ public final class StockpileScreen extends GuiBase {
     private boolean containerView;
     private int containerScroll;
     private ButtonGeneric containerButton;
+    /** 服务端下发的填充物样本 → 物品栈（画带内容物的潜影盒图标）。 */
+    private java.util.Map<String, ItemStack> fillIcons = java.util.Map.of();
+    private String fillIconsFor = "";
     private ButtonGeneric selectAllButton;
     /** Shift+拖动框选状态。 */
     private boolean bandSelecting;
@@ -312,7 +315,12 @@ public final class StockpileScreen extends GuiBase {
             this.status = "任务里没有填充物：配置面板「容器填充物计入备货」关着";
             return;
         }
-        this.status = "任务里还没有填充物：点「建任务」重建一次（建任务时会把容器内容一起提交）";
+        // 旧任务（2.30~2.35 建的）把填充物并进了建筑材料，这里按当前投影重算一次，把两套拆开
+        if (LitematicaBridge.rebuildCurrentTask()) {
+            this.status = "任务里还没有独立的填充物列表（可能是旧版建的），已按投影重建，稍等刷新";
+        } else {
+            this.status = "任务里还没有填充物：点「建任务」重建一次（建任务时会把容器内容一起提交）";
+        }
     }
 
     /** 一次认领**所有选中材料**各 +delta；超出各自上限的部分自动截断。 */
@@ -778,8 +786,99 @@ public final class StockpileScreen extends GuiBase {
 
     /** 图标：普通物品图标（填充物由服务端下发，客户端不再还原 NBT）。 */
     private ItemStack iconFor(String itemId, Item item) {
+        ItemStack sample = this.fillIcon(itemId);
+        if (sample != null && !sample.isEmpty()) {
+            return sample;
+        }
         return item == null ? ItemStack.EMPTY : new ItemStack(item);
     }
+
+    /** 行的显示名：填充物带内容物时写成「潜影盒（木头）」。 */
+    private String rowDisplayName(String itemId) {
+        String base = cn.materialstockpile.util.ItemSignature.baseId(itemId);
+        String name = ItemIds.displayName(base);
+        String suffix = this.variantSuffix(itemId);
+        return suffix.isEmpty() ? name : name + "（" + suffix + "）";
+    }
+
+    /** 品种键的内容物简称：取样本里第一件东西的名字；空盒子/没有样本返回空串。 */
+    private String variantSuffix(String itemId) {
+        if (!cn.materialstockpile.util.ItemSignature.hasVariant(itemId)) {
+            return "";
+        }
+        ItemStack sample = this.fillIcon(itemId);
+        if (sample == null || sample.isEmpty()) {
+            return "";
+        }
+        try {
+            net.minecraft.world.item.component.ItemContainerContents contents =
+                    sample.get(net.minecraft.core.component.DataComponents.CONTAINER);
+            if (contents == null) {
+                return "";
+            }
+            for (net.minecraft.world.item.ItemStackTemplate template : contents.nonEmptyItems()) {
+                if (template == null) {
+                    continue;
+                }
+                return ItemIds.displayName(net.minecraft.core.registries.BuiltInRegistries.ITEM
+                        .getKey(template.item().value()).toString());
+            }
+        } catch (Throwable ignored) {
+            // 拿不到就不写后缀
+        }
+        return "";
+    }
+
+    /** 取服务端样本还原出来的图标（按任务缓存；没有就返回 null）。 */
+    private ItemStack fillIcon(String itemId) {
+        if (!this.containerView) {
+            return null;
+        }
+        Board board = BoardCache.board();
+        String taskId = board.id == null ? "" : board.id;
+        if (!taskId.equals(this.fillIconsFor)) {
+            this.fillIconsFor = taskId;
+            this.fillIcons = parseFillIcons(board);
+        }
+        return this.fillIcons.get(itemId);
+    }
+
+    /** 把服务端下发的 SNBT 样本解析成物品栈（带内容物，原版就能画出装满的潜影盒）。 */
+    private static java.util.Map<String, ItemStack> parseFillIcons(Board board) {
+        java.util.Map<String, ItemStack> icons = new java.util.HashMap<>();
+        if (board.fillSamples.isEmpty()) {
+            return icons;
+        }
+        net.minecraft.core.RegistryAccess registries = null;
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            if (mc.level != null) {
+                registries = mc.level.registryAccess();
+            }
+        } catch (Throwable ignored) {
+            // 没世界就只能画普通图标
+        }
+        for (java.util.Map.Entry<String, String> entry : board.fillSamples.entrySet()) {
+            try {
+                net.minecraft.nbt.CompoundTag tag =
+                        net.minecraft.nbt.TagParser.parseCompoundFully(entry.getValue());
+                if (registries == null) {
+                    continue;
+                }
+                com.mojang.serialization.DynamicOps<net.minecraft.nbt.Tag> ops =
+                        net.minecraft.resources.RegistryOps.create(
+                                net.minecraft.nbt.NbtOps.INSTANCE, registries);
+                ItemStack stack = ItemStack.CODEC.parse(ops, tag).result().orElse(ItemStack.EMPTY);
+                if (!stack.isEmpty()) {
+                    icons.put(entry.getKey(), stack);
+                }
+            } catch (Throwable ignored) {
+                // 坏样本就当没有
+            }
+        }
+        return icons;
+    }
+
     private void drawItemRow(GuiContext ctx, Font font, int x, int rowY, int width, Board.Row row, String mine) {
         Item item = ItemIds.item(row.id());
         ItemStack icon = this.iconFor(row.id(), item);
@@ -807,7 +906,7 @@ public final class StockpileScreen extends GuiBase {
             return;
         }
         String prefix = row.claimBy(mine) > 0 ? "★ " : (row.claimTotal() > 0 ? "☆ " : "");
-        String nameText = prefix + ItemIds.displayName(row.id());
+        String nameText = prefix + this.rowDisplayName(row.id());
 
         String claimers = ClaimText.inline(row.claims(), 3);
         int claimersWidth = claimers.isEmpty()

@@ -171,6 +171,28 @@ public final class StockpileServer {
         task.required.putAll(needs);
         task.fillRequired.clear();
         task.fillRequired.putAll(fillNeeds);
+        // 填充物样本（只有装了东西的潜影盒才有），用来画带内容物的图标
+        task.fillSamples.clear();
+        if (root.has("fillSamples") && root.get("fillSamples").isJsonObject()) {
+            int sampleBudget = 12000;
+            int sampleUsed = 0;
+            for (Map.Entry<String, JsonElement> entry
+                    : root.getAsJsonObject("fillSamples").entrySet()) {
+                if (!task.fillRequired.containsKey(entry.getKey())) {
+                    continue;
+                }
+                try {
+                    String snbt = entry.getValue().getAsString();
+                    if (snbt.length() > 16000 || sampleUsed + snbt.length() > sampleBudget) {
+                        continue;
+                    }
+                    sampleUsed += snbt.length();
+                    task.fillSamples.put(entry.getKey(), snbt);
+                } catch (Throwable ignored) {
+                    // 坏样本丢掉
+                }
+            }
+        }
         task.name = stringOr(root, "name", "");
         if (task.name.length() > 64) {
             task.name = task.name.substring(0, 64);

@@ -57,6 +57,14 @@ public final class ClientOps {
     /** 同上，另带一份容器填充物需求（两套列表分开认领）。 */
     public static String task(String id, String name, String fileName, Map<String, Integer> needs,
                               Map<String, Integer> fillNeeds, int budget) {
+        return task(id, name, fileName, needs, fillNeeds, null, budget);
+    }
+
+    /** 同上，另带填充物样本 NBT（抽出来画带内容物的图标）。 */
+    public static String task(String id, String name, String fileName, Map<String, Integer> needs,
+                              Map<String, Integer> fillNeeds,
+                              Map<String, net.minecraft.nbt.CompoundTag> fillSamples,
+                              int budget) {
         JsonObject root = new JsonObject();
         root.addProperty("op", TASK);
         root.addProperty("id", id == null ? "" : id);
@@ -110,6 +118,28 @@ public final class ClientOps {
             }
         }
         root.add("fill", fillItems);
+
+        // 装了东西的潜影盒这类填充物：带上样本 NBT，界面才画得出带内容物的图标
+        JsonObject sampleJson = new JsonObject();
+        if (fillSamples != null && !fillSamples.isEmpty()) {
+            int sampleBudget = 12000;
+            int sampleUsed = 0;
+            for (Map.Entry<String, net.minecraft.nbt.CompoundTag> entry : fillSamples.entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null) {
+                    continue;
+                }
+                if (fillNeeds == null || !fillNeeds.containsKey(entry.getKey())) {
+                    continue;
+                }
+                String snbt = entry.getValue().toString();
+                if (sampleUsed + snbt.length() > sampleBudget) {
+                    break;
+                }
+                sampleUsed += snbt.length();
+                sampleJson.addProperty(entry.getKey(), snbt);
+            }
+        }
+        root.add("fillSamples", sampleJson);
         return root.toString();
     }
 

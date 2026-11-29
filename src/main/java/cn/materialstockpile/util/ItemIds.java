@@ -28,6 +28,7 @@ public final class ItemIds {
 
     /** 字符串 id -> 物品；未知 id 返回 null（注意 ITEM 是带默认值的注册表，直接 get 会拿到 air）。 */
     public static Item item(String id) {
+        id = ItemSignature.baseId(id);
         if (id == null || id.isBlank()) {
             return null;
         }

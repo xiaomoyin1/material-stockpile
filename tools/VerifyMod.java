@@ -16,6 +16,8 @@ import cn.materialstockpile.util.WorldKey;
 import cn.materialstockpile.util.BoxMath;
 import cn.materialstockpile.util.ClaimPlanner;
 import cn.materialstockpile.util.ContainerNeeds;
+import cn.materialstockpile.util.ItemIds;
+import cn.materialstockpile.util.ItemSignature;
 import cn.materialstockpile.util.CollectDemand;
 import cn.materialstockpile.util.RowBand;
 import cn.materialstockpile.util.ScrollBar;
@@ -107,6 +109,7 @@ public final class VerifyMod {
             run("忽略材料", VerifyMod::checkIgnore);
             run("容器填充物", VerifyMod::checkContainerNeeds);
             run("两套收集模式", VerifyMod::checkTwoLists);
+            run("品种键", VerifyMod::checkItemSignature);
             run("区块未加载时保留统计", VerifyMod::checkScanPause);
             run("双箱子只算一次", VerifyMod::checkChestHalves);
             run("配置面板", VerifyMod::checkConfigPanel);
@@ -153,7 +156,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.39.0", "2.39.0".equals(meta.get("version").getAsString()));
+            check("version == 2.42.0", "2.42.0".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -1213,7 +1216,13 @@ public final class VerifyMod {
         shulker.put("components", components);
         Map<String, Integer> shulkerOut = new LinkedHashMap<>();
         ContainerNeeds.countStack(shulker, shulkerOut, 0);
-        check("潜影盒本体算 1 个", shulkerOut.getOrDefault("minecraft:shulker_box", 0) == 1);
+        int shulkerBody = 0;
+        for (Map.Entry<String, Integer> entry : shulkerOut.entrySet()) {
+            if (entry.getKey().startsWith("minecraft:shulker_box")) {
+                shulkerBody += entry.getValue();
+            }
+        }
+        check("潜影盒本体算 1 个", shulkerBody == 1);
         check("潜影盒里的东西也算", shulkerOut.getOrDefault("minecraft:diamond_block", 0) == 5);
 
         // 老格式（没有 item 子标签、Count 大写）也要能读
@@ -1252,6 +1261,56 @@ public final class VerifyMod {
     // ------------------------------------------------------------------
     // 两套收集模式：建筑材料 / 容器填充物，分开认领、分开算缺口
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // 品种键：装了不同东西的潜影盒算不同需求
+    // ------------------------------------------------------------------
+
+    private static void checkItemSignature() {
+        net.minecraft.world.item.ItemStack emptyBox =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX);
+        check("空潜影盒没有品种后缀", !ItemSignature.hasVariant(ItemSignature.keyOf(emptyBox)));
+
+        net.minecraft.world.item.ItemStack woodBox = emptyBox.copy();
+        woodBox.set(net.minecraft.core.component.DataComponents.CONTAINER,
+                net.minecraft.world.item.component.ItemContainerContents.fromItems(
+                        List.of(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.OAK_LOG, 3))));
+        net.minecraft.world.item.ItemStack stoneBox = emptyBox.copy();
+        stoneBox.set(net.minecraft.core.component.DataComponents.CONTAINER,
+                net.minecraft.world.item.component.ItemContainerContents.fromItems(
+                        List.of(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE, 3))));
+
+        String woodKey = ItemSignature.keyOf(woodBox);
+        String stoneKey = ItemSignature.keyOf(stoneBox);
+        check("装了木头的潜影盒带品种后缀", ItemSignature.hasVariant(woodKey));
+        check("木头的和石头的不是同一个键", !woodKey.equals(stoneKey));
+        check("同内容同键", woodKey.equals(ItemSignature.keyOf(woodBox.copy())));
+        check("品种键能取回基础物品", ItemIds.item(woodKey) != null);
+        check("品种键的基础 id 正确", "minecraft:shulker_box".equals(ItemSignature.baseId(woodKey)));
+
+        // NBT 那边的签名要和物品这边一致（否则客户端算的需求和服务端扫出来的对不上）
+        net.minecraft.nbt.CompoundTag woodNbt = new net.minecraft.nbt.CompoundTag();
+        woodNbt.putString("id", "minecraft:shulker_box");
+        woodNbt.putInt("count", 1);
+        net.minecraft.nbt.ListTag content = new net.minecraft.nbt.ListTag();
+        net.minecraft.nbt.CompoundTag item = new net.minecraft.nbt.CompoundTag();
+        item.putString("id", "minecraft:oak_log");
+        item.putInt("count", 3);
+        net.minecraft.nbt.CompoundTag entry = new net.minecraft.nbt.CompoundTag();
+        entry.putInt("slot", 0);
+        entry.put("item", item);
+        content.add(entry);
+        net.minecraft.nbt.CompoundTag components = new net.minecraft.nbt.CompoundTag();
+        components.put("minecraft:container", content);
+        woodNbt.put("components", components);
+        Map<String, Integer> nbtKeys = new LinkedHashMap<>();
+        ContainerNeeds.countBlockEntity(new net.minecraft.nbt.CompoundTag(), nbtKeys);
+        Map<String, Integer> counted = new LinkedHashMap<>();
+        net.minecraft.nbt.ListTag items = new net.minecraft.nbt.ListTag();
+        items.add(woodNbt);
+        ContainerNeeds.countItems(items, counted);
+        check("NBT 统计也按品种键分开", counted.containsKey(woodKey));
+    }
 
     private static void checkTwoLists() {
         TaskData task = new TaskData();

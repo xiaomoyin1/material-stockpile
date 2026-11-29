@@ -40,6 +40,8 @@ public final class Board {
     public List<Row> fillRows = new ArrayList<>();
     /** 被忽略的填充物。 */
     public final java.util.LinkedHashSet<String> fillIgnored = new java.util.LinkedHashSet<>();
+    /** 填充物样本 NBT（SNBT）：装了东西的潜影盒用它画带内容物的图标。 */
+    public final java.util.LinkedHashMap<String, String> fillSamples = new java.util.LinkedHashMap<>();
 
     public boolean isFillIgnored(String itemId) {
         return itemId != null && this.fillIgnored.contains(itemId);
@@ -321,6 +323,13 @@ public final class Board {
             }
             root.add("fillIgnore", fillIgnoreArray);
         }
+        if (!this.fillSamples.isEmpty()) {
+            JsonObject samplesJson = new JsonObject();
+            for (java.util.Map.Entry<String, String> entry : this.fillSamples.entrySet()) {
+                samplesJson.addProperty(entry.getKey(), entry.getValue());
+            }
+            root.add("fillSamples", samplesJson);
+        }
         return root.toString();
     }
 
@@ -422,8 +431,17 @@ public final class Board {
                     board.fillRows.add(new Row(fillId, fillNeed, fillGot, fillClaims));
                 }
             }
+            if (root.has("fillSamples") && root.get("fillSamples").isJsonObject()) {
+                for (java.util.Map.Entry<String, JsonElement> entry
+                        : root.getAsJsonObject("fillSamples").entrySet()) {
+                    try {
+                        board.fillSamples.put(entry.getKey(), entry.getValue().getAsString());
+                    } catch (Throwable ignored) {
+                        // 坏样本丢掉
+                    }
+                }
+            }
         } catch (Throwable ignored) {
-            // 报文坏掉就当空板处理，绝不让渲染线程崩
         }
         return board;
     }

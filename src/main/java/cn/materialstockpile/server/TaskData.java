@@ -43,6 +43,8 @@ public final class TaskData {
     public final LinkedHashMap<String, LinkedHashMap<String, Integer>> claims = new LinkedHashMap<>();
     /** 填充物自己的忽略列表和认领表。 */
     public final java.util.LinkedHashSet<String> fillIgnored = new java.util.LinkedHashSet<>();
+    /** 填充物的样本 NBT（SNBT 字符串）：装了东西的潜影盒长什么样，界面按它画图标。 */
+    public final java.util.LinkedHashMap<String, String> fillSamples = new java.util.LinkedHashMap<>();
     public final LinkedHashMap<String, LinkedHashMap<String, Integer>> fillClaims = new LinkedHashMap<>();
 
     // ---- 运行期 ----
@@ -256,6 +258,7 @@ public final class TaskData {
         board.hasBox = this.hasBox;
         board.ignored.addAll(this.ignored);
         board.fillIgnored.addAll(this.fillIgnored);
+        board.fillSamples.putAll(this.fillSamples);
         board.boxLoaded = !this.scan.waitingForChunk;
         board.dim = this.dim;
         board.box = this.box.clone();
@@ -407,6 +410,13 @@ public final class TaskData {
                 fillClaimsJson.add(entry.getKey(), byPlayer);
             }
             root.add("fillClaims", fillClaimsJson);
+        if (!this.fillSamples.isEmpty()) {
+            JsonObject samplesJson = new JsonObject();
+            for (Map.Entry<String, String> entry : this.fillSamples.entrySet()) {
+                samplesJson.addProperty(entry.getKey(), entry.getValue());
+            }
+            root.add("fillSamples", samplesJson);
+        }
         }
         return root;
     }
@@ -496,6 +506,22 @@ public final class TaskData {
                 }
                 if (!byPlayer.isEmpty()) {
                     task.fillClaims.put(entry.getKey(), byPlayer);
+                }
+            }
+        }
+
+        if (root.has("fillSamples") && root.get("fillSamples").isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject("fillSamples").entrySet()) {
+                if (!task.fillRequired.containsKey(entry.getKey())) {
+                    continue;
+                }
+                try {
+                    String snbt = entry.getValue().getAsString();
+                    if (snbt.length() <= 16000) {
+                        task.fillSamples.put(entry.getKey(), snbt);
+                    }
+                } catch (Throwable ignored) {
+                    // 坏样本丢掉就行
                 }
             }
         }

@@ -37,6 +37,10 @@ public final class StockpileHud implements HudElement {
     private static final int COLOR_COUNT = 0xFFFFD24A;
     private static final int COLOR_BAD = 0xFFFF7070;
     private static final int COLOR_GOOD = 0xFF5FD75F;
+    /** 分区标题 / 强调色。 */
+    private static final int COLOR_ACCENT = 0xFFFFD479;
+    /** 填充物分区的小标题。 */
+    private static final String FILL_TITLE = "容器填充物（单独认领）";
     private static final int COLOR_BAR_BG = 0xFF2A2A2A;
     private static final int COLOR_BAR_FG = 0xFF4A90E2;
     /** 认领人名字用的暗金色。 */
@@ -91,8 +95,17 @@ public final class StockpileHud implements HudElement {
 
     private void render(Minecraft minecraft, ClientConfig config, Board board, GuiGraphicsExtractor graphics) {
         GuiContext ctx = GuiContext.fromGuiGraphics(graphics);
-        Font font = minecraft.font;
         String me = minecraft.player == null ? "" : minecraft.player.getName().getString();
+        // 只有「自己认领过材料」才显示这个 HUD；忽略的材料既不显示也不参与判断
+        List<Board.Row> claimProbe = new java.util.ArrayList<>(board.rows);
+        claimProbe.removeIf(row -> board.isIgnored(row.id()));
+        List<Board.Row> fillProbe = new java.util.ArrayList<>(board.fillRows);
+        fillProbe.removeIf(row -> board.isFillIgnored(row.id()));
+        if (HudOrder.claimedKinds(claimProbe, me) == 0
+                && HudOrder.claimedKinds(fillProbe, me) == 0) {
+            return;
+        }
+        Font font = minecraft.font;
 
         // 按需求从大到小固定顺序：收材料时行不会跳，收齐了才消失
         // 永远只列还缺的：收齐的行直接消失（和投影 HUD 一样）
@@ -104,17 +117,39 @@ public final class StockpileHud implements HudElement {
         if (complete) {
             rows = List.of();
         }
-        // 只看自己认领的：过滤后如果一条都没有，下面会给一句提示
-        boolean claimFilterEmpty = false;
         if (config.hudOnlyMyClaims && !complete) {
             rows = HudOrder.claimsOnly(rows, me);
-            claimFilterEmpty = rows.isEmpty();
         }
         // 自己认领的材料排前面，剩下按缺口大小
         if (config.hudClaimsFirst) {
             rows = HudOrder.claimsFirst(rows, me);
         }
-        int shown = Math.min(rows.size(), Math.max(1, config.hudRows));
+
+        // 容器填充物：另一套列表，同样只列还缺的（忽略项不进来）
+        List<Board.Row> fillRows = new java.util.ArrayList<>();
+        for (Board.Row row : board.fillRows) {
+            if (!board.isFillIgnored(row.id()) && row.missing() > 0) {
+                fillRows.add(row);
+            }
+        }
+        fillRows.sort((a, b) -> {
+            int byMissing = Integer.compare(b.missing(), a.missing());
+            return byMissing != 0 ? byMissing : a.id().compareTo(b.id());
+        });
+        if (config.hudOnlyMyClaims) {
+            fillRows = HudOrder.claimsOnly(fillRows, me);
+        }
+        if (config.hudClaimsFirst) {
+            fillRows = HudOrder.claimsFirst(fillRows, me);
+        }
+
+        // 自己认领的都已经收齐、其它材料还没齐：没必要占着屏幕
+        if (rows.isEmpty() && fillRows.isEmpty() && !complete) {
+            return;
+        }
+        int budget = Math.max(1, config.hudRows);
+        int shown = Math.min(rows.size(), budget);
+        int shownFill = Math.min(fillRows.size(), Math.max(0, budget - shown));
 
         // 标题固定成「材料列表」，不显示投影名/文件名（和投影的材料列表 HUD 一致，也省地方）
         String title = "材料列表";
@@ -131,6 +166,7 @@ public final class StockpileHud implements HudElement {
         if (!board.hasBox) {
             right = "未设仓库";
             rightColor = COLOR_MUTED;
+        } else if (!board.boxLoaded) {
             // 人跑远了区块卸载：数字还是上一轮的，别让玩家以为是新数据
             right = "仓库未加载";
             rightColor = COLOR_MUTED;
@@ -162,17 +198,31 @@ public final class StockpileHud implements HudElement {
         int contentWidth = Math.max(font.width(title) + 4 + font.width(claimerSuffix) + 8
                 + font.width(this.rightWidthText(config, board)), 110);
 
-        for (int i = 0; i < Math.min(rows.size(), Math.max(1, config.hudRows)); i++) {
+        for (int i = 0; i < shown; i++) {
             Board.Row row = rows.get(i);
             String name = this.rowLabel(row, me);
             contentWidth = Math.max(contentWidth,
                     iconWidth + font.width(name) + 10 + font.width(this.missingTextWidest(config, row)));
         }
+        for (int i = 0; i < shownFill; i++) {
+            Board.Row row = fillRows.get(i);
+            String name = this.rowLabel(row, me);
+            contentWidth = Math.max(contentWidth,
+                    iconWidth + font.width(name) + 10 + font.width(this.missingTextWidest(config, row)));
+        }
+        if (shownFill > 0) {
+            contentWidth = Math.max(contentWidth, font.width(FILL_TITLE) + 4);
+        }
 
         int width = contentWidth + pad * 2;
         int headerHeight = 12 + (config.hudShowBar ? 6 : 0);
-        // 认领过滤后为空时也要留一行写提示
-        int bodyHeight = complete || claimFilterEmpty || noRows ? rowHeight : shown * rowHeight;
+        int bodyRows = complete
+                ? 1
+                : shown + (shownFill > 0 ? shownFill + 1 : 0);
+        if (bodyRows < 1) {
+            bodyRows = 1;
+        }
+        int bodyHeight = bodyRows * rowHeight;
         int height = headerHeight + bodyHeight + pad;
 
         float scale = (float) Math.max(0.5, config.hudScale);
@@ -215,27 +265,21 @@ public final class StockpileHud implements HudElement {
         int rowY = y + headerHeight;
         if (complete) {
             ctx.drawString(font, "材料齐了，可以开工", x + pad, rowY + 4, COLOR_GOOD, false);
-        } else if (claimFilterEmpty) {
-            // 只看自己认领的，但一项都没认领：给一句人话，而不是空框
-            ctx.drawString(font, "还没认领材料（按 " + Keybinds.displayKey() + " 打开板子认领）",
-                    x + pad, rowY + 4, COLOR_MUTED, false);
         } else {
             int textOffset = (rowHeight - 8) / 2;
             for (int i = 0; i < shown; i++) {
-                Board.Row row = rows.get(i);
-                if (config.hudShowIcons) {
-                    ItemStack stack = this.stack(row.id());
-                    if (!stack.isEmpty()) {
-                        ctx.renderItem(stack, x + pad, rowY);
-                    }
-                }
-                String name = this.rowLabel(row, me);
-                String missing = this.missingText(config, row);
-                ctx.drawString(font, name, x + pad + iconWidth, rowY + textOffset, COLOR_TEXT, false);
-
-                int missingX = x + width - pad - font.width(missing);
-                ctx.drawString(font, missing, missingX, rowY + textOffset, COLOR_COUNT, false);
+                this.drawRow(ctx, font, x, rowY, width, pad, iconWidth, textOffset, config, me, rows.get(i));
                 rowY += rowHeight;
+            }
+            if (shownFill > 0) {
+                // 分隔行：下面是容器填充物那一套（单独认领、单独缺口）
+                ctx.drawString(font, FILL_TITLE, x + pad, rowY + textOffset, COLOR_ACCENT, false);
+                rowY += rowHeight;
+                for (int i = 0; i < shownFill; i++) {
+                    this.drawRow(ctx, font, x, rowY, width, pad, iconWidth, textOffset, config, me,
+                            fillRows.get(i));
+                    rowY += rowHeight;
+                }
             }
         }
 
@@ -243,8 +287,36 @@ public final class StockpileHud implements HudElement {
     }
 
     /** 我认领过的材料前面打颗星，一眼看出哪些是自己负责的。 */
+    /** 画一行：图标 + 名字 + 缺口。 */
+    private void drawRow(GuiContext ctx, Font font, int x, int rowY, int width, int pad,
+                         int iconWidth, int textOffset, ClientConfig config, String me,
+                         Board.Row row) {
+        if (config.hudShowIcons) {
+            ItemStack stack = this.stackFor(row.id());
+            if (!stack.isEmpty()) {
+                ctx.renderItem(stack, x + pad, rowY);
+            }
+        }
+        String name = this.rowLabel(row, me);
+        String missing = this.missingText(config, row);
+        ctx.drawString(font, name, x + pad + iconWidth, rowY + textOffset, COLOR_TEXT, false);
+        int missingX = x + width - pad - font.width(missing);
+        ctx.drawString(font, missing, missingX, rowY + textOffset, COLOR_COUNT, false);
+    }
+
+    /** 行的图标：填充物优先用服务端样本还原出来的（装了东西的潜影盒）。 */
+    private ItemStack stackFor(String itemId) {
+        ItemStack sample = HudFillIcons.icon(BoardCache.board(), itemId);
+        if (sample != null && !sample.isEmpty()) {
+            return sample;
+        }
+        return this.stack(cn.materialstockpile.util.ItemSignature.baseId(itemId));
+    }
+
     private String rowLabel(Board.Row row, String me) {
-        String name = ItemIds.displayName(row.id());
+        String name = cn.materialstockpile.util.ItemSignature.hasVariant(row.id())
+                ? HudFillIcons.label(BoardCache.board(), row.id())
+                : ItemIds.displayName(row.id());
         return row.claimBy(me) > 0 ? "★ " + name : name;
     }
 

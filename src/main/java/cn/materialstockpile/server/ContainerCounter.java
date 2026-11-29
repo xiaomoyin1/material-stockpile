@@ -1,6 +1,7 @@
 package cn.materialstockpile.server;
 
 import cn.materialstockpile.util.ItemIds;
+import cn.materialstockpile.util.ItemSignature;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
@@ -74,7 +75,12 @@ public final class ContainerCounter {
         if (filter == null || filter.contains(id)) {
             out.merge(id, stack.getCount(), Integer::sum);
         }
-
+        // 装了东西的潜影盒：额外按「品种键」记一份（装了木头的和装了石头的分开算）
+        String variant = ItemSignature.keyOf(stack);
+        if (ItemSignature.hasVariant(variant)
+                && (filter == null || filter.contains(variant))) {
+            out.merge(variant, stack.getCount(), Integer::sum);
+        }
         if (depth >= MAX_DEPTH) {
             return;
         }
