@@ -112,6 +112,8 @@ public final class LitematicaBridge {
 
             List<MaterialListEntry> entries = MaterialListUtils.createMaterialListFor(schematic);
             Map<String, Integer> needs = needsFromEntries(entries, 1);
+            // 投影里容器（箱子 / 潜影盒…）要装的东西也算进需求
+            mergeContainerContents(schematic, schematic.getAreas().keySet(), needs);
             if (needs.isEmpty()) {
                 return Outcome.error("这个投影里没有方块（或者只有空气）。");
             }
@@ -138,6 +140,53 @@ public final class LitematicaBridge {
             return Outcome.ok(ClientOps.task(taskId, name, fileName, needs, taskBudget()), taskId);
         } catch (Throwable t) {
             return Outcome.error("从文件取材料时出错：" + t);
+        }
+    }
+
+    /**
+     * 把投影里所有容器的**内容物**也算进材料需求（箱子/木桶/潜影盒/漏斗…）。
+     *
+     * <p>Litematica 的材料列表只算方块，不算「要塞进箱子里的东西」；
+     * 这里读方块实体 NBT 的 {@code Items}，潜影盒还会递归展开。
+     *
+     * @return 增加了多少种物品（0 表示没有容器或关掉了这个功能）
+     */
+    public static int mergeContainerContents(LitematicaSchematic schematic,
+                                             java.util.Collection<String> regions,
+                                             Map<String, Integer> needs) {
+        if (schematic == null || needs == null || regions == null || regions.isEmpty()) {
+            return 0;
+        }
+        if (!ClientConfig.get().countContainerContents) {
+            return 0;
+        }
+        try {
+            Map<String, Integer> extra = new java.util.LinkedHashMap<>();
+            for (String region : regions) {
+                Map<net.minecraft.core.BlockPos, net.minecraft.nbt.CompoundTag> entities;
+                try {
+                    entities = schematic.getBlockEntityMapForRegion(region);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (entities == null || entities.isEmpty()) {
+                    continue;
+                }
+                for (net.minecraft.nbt.CompoundTag tag : entities.values()) {
+                    cn.materialstockpile.util.ContainerNeeds.countBlockEntity(tag, extra);
+                }
+            }
+            int added = 0;
+            for (Map.Entry<String, Integer> entry : extra.entrySet()) {
+                needs.merge(entry.getKey(), entry.getValue(),
+                        (a, b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
+                added++;
+            }
+            return added;
+        } catch (Throwable t) {
+            cn.materialstockpile.MaterialStockpile.LOGGER.warn(
+                    "[备货板] 统计容器填充物失败（忽略，不影响方块材料）", t);
+            return 0;
         }
     }
 
@@ -170,6 +219,11 @@ public final class LitematicaBridge {
         }
 
         Map<String, Integer> needs = needsFromEntries(entries, Math.max(1, list.getMultiplier()));
+        // 容器填充物（容器里的物品）也要备货
+        if (placement != null && placement.getSchematic() != null) {
+            mergeContainerContents(placement.getSchematic(),
+                    placement.getSchematic().getAreas().keySet(), needs);
+        }
         if (needs.isEmpty()) {
             return Outcome.error("算出来 0 种材料：这个投影是空的？");
         }

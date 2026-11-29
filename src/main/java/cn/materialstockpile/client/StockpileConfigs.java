@@ -38,6 +38,9 @@ public final class StockpileConfigs {
     public static final ConfigBoolean HUD_CLAIMS_FIRST =
             new ConfigBoolean("hudClaimsFirst", true).apply(HUD_CATEGORY);
     /** 背包里带着的材料也算进「已收集」。 */
+    /** 投影里容器要装的东西也算进材料需求（容器填充物备货）。 */
+    public static final ConfigBoolean COUNT_CONTAINER_CONTENTS =
+            new ConfigBoolean("countContainerContents", true).apply(HUD_CATEGORY);
     public static final ConfigBoolean COUNT_CARRIED =
             new ConfigBoolean("countCarried", true).apply(HUD_CATEGORY);
     public static final ConfigBoolean HUD_ONLY_MY_CLAIMS =
@@ -66,7 +69,7 @@ public final class StockpileConfigs {
 
     /** 面板「HUD」分组的顺序。 */
     public static final List<IConfigBase> HUD_OPTIONS = List.of(
-            HUD_ENABLED, COUNT_CARRIED, HUD_ONLY_MY_CLAIMS, HUD_CLAIMS_FIRST,
+            HUD_ENABLED, COUNT_CARRIED, COUNT_CONTAINER_CONTENTS, HUD_ONLY_MY_CLAIMS, HUD_CLAIMS_FIRST,
             HUD_ROWS, HUD_SCALE, HUD_ANCHOR, HUD_MARGIN_X, HUD_MARGIN_Y);
 
     private StockpileConfigs() {
@@ -85,6 +88,7 @@ public final class StockpileConfigs {
         HUD_SHOW_ICONS.setBooleanValue(config.hudShowIcons);
         HUD_SHOW_BAR.setBooleanValue(config.hudShowBar);
         HUD_CLAIMS_FIRST.setBooleanValue(config.hudClaimsFirst);
+        COUNT_CONTAINER_CONTENTS.setBooleanValue(config.countContainerContents);
         COUNT_CARRIED.setBooleanValue(config.countCarried);
         HUD_ONLY_MY_CLAIMS.setBooleanValue(config.hudOnlyMyClaims);
         HUD_COUNT_IN_BOXES.setBooleanValue(!"items".equalsIgnoreCase(config.hudCountMode));
@@ -108,6 +112,7 @@ public final class StockpileConfigs {
         config.hudShowIcons = HUD_SHOW_ICONS.getBooleanValue();
         config.hudShowBar = HUD_SHOW_BAR.getBooleanValue();
         config.hudClaimsFirst = HUD_CLAIMS_FIRST.getBooleanValue();
+        config.countContainerContents = COUNT_CONTAINER_CONTENTS.getBooleanValue();
         config.countCarried = COUNT_CARRIED.getBooleanValue();
         config.hudOnlyMyClaims = HUD_ONLY_MY_CLAIMS.getBooleanValue();
         config.hudCountMode = HUD_COUNT_IN_BOXES.getBooleanValue() ? "boxes" : "items";

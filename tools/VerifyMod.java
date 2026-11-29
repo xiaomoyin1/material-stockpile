@@ -15,6 +15,7 @@ import cn.materialstockpile.server.TaskData;
 import cn.materialstockpile.util.WorldKey;
 import cn.materialstockpile.util.BoxMath;
 import cn.materialstockpile.util.ClaimPlanner;
+import cn.materialstockpile.util.ContainerNeeds;
 import cn.materialstockpile.util.CollectDemand;
 import cn.materialstockpile.util.RowBand;
 import cn.materialstockpile.util.ScrollBar;
@@ -104,6 +105,7 @@ public final class VerifyMod {
             run("框选行区间", VerifyMod::checkRowBand);
             run("滚动条拖动", VerifyMod::checkScrollBar);
             run("忽略材料", VerifyMod::checkIgnore);
+            run("容器填充物", VerifyMod::checkContainerNeeds);
             run("区块未加载时保留统计", VerifyMod::checkScanPause);
             run("双箱子只算一次", VerifyMod::checkChestHalves);
             run("配置面板", VerifyMod::checkConfigPanel);
@@ -151,7 +153,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.25.0", "2.25.0".equals(meta.get("version").getAsString()));
+            check("version == 2.26.0", "2.26.0".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -960,6 +962,7 @@ public final class VerifyMod {
         check("默认按潜影盒计", "boxes".equals(config.hudCountMode));
         check("默认 HUD 只看自己认领的", config.hudOnlyMyClaims);
         check("默认把背包也算进已收集", config.countCarried);
+        check("默认统计容器填充物", config.countContainerContents);
 
         // 老配置升级：只有「还是老默认值」的才换，自定义的不动
         check("老默认 F9 升级成 M,Z",
@@ -1074,6 +1077,65 @@ public final class VerifyMod {
     // 滚动条拖动换算
     // ------------------------------------------------------------------
 
+    // ------------------------------------------------------------------
+    // 容器填充物：投影里容器要装的东西也算材料
+    // ------------------------------------------------------------------
+
+    private static void checkContainerNeeds() {
+        net.minecraft.nbt.ListTag items = new net.minecraft.nbt.ListTag();
+        items.add(itemEntry("minecraft:stone", 64));
+        items.add(itemEntry("minecraft:glass", 16));
+        net.minecraft.nbt.CompoundTag chest = new net.minecraft.nbt.CompoundTag();
+        chest.put("Items", items);
+        Map<String, Integer> out = new LinkedHashMap<>();
+        ContainerNeeds.countBlockEntity(chest, out);
+        check("箱子里的材料被统计", out.getOrDefault("minecraft:stone", 0) == 64
+                && out.getOrDefault("minecraft:glass", 0) == 16);
+
+        // 潜影盒里的东西：容器组件
+        net.minecraft.nbt.CompoundTag shulker = new net.minecraft.nbt.CompoundTag();
+        shulker.putString("id", "minecraft:shulker_box");
+        net.minecraft.nbt.CompoundTag components = new net.minecraft.nbt.CompoundTag();
+        net.minecraft.nbt.CompoundTag container = new net.minecraft.nbt.CompoundTag();
+        net.minecraft.nbt.ListTag content = new net.minecraft.nbt.ListTag();
+        content.add(itemEntry("minecraft:diamond_block", 5));
+        container.put("content", content);
+        components.put("minecraft:container", container);
+        shulker.put("components", components);
+        Map<String, Integer> shulkerOut = new LinkedHashMap<>();
+        ContainerNeeds.countStack(shulker, shulkerOut, 0);
+        check("潜影盒本体算 1 个", shulkerOut.getOrDefault("minecraft:shulker_box", 0) == 1);
+        check("潜影盒里的东西也算", shulkerOut.getOrDefault("minecraft:diamond_block", 0) == 5);
+
+        // 老格式（没有 item 子标签、Count 大写）也要能读
+        net.minecraft.nbt.CompoundTag legacy = new net.minecraft.nbt.CompoundTag();
+        legacy.putString("id", "minecraft:redstone");
+        legacy.putInt("Count", 32);
+        net.minecraft.nbt.ListTag legacyItems = new net.minecraft.nbt.ListTag();
+        legacyItems.add(legacy);
+        Map<String, Integer> legacyOut = new LinkedHashMap<>();
+        ContainerNeeds.countItems(legacyItems, legacyOut);
+        check("老格式物品也能统计", legacyOut.getOrDefault("minecraft:redstone", 0) == 32);
+
+        // 空 / 坏数据不崩
+        Map<String, Integer> empty = new LinkedHashMap<>();
+        ContainerNeeds.countBlockEntity(new net.minecraft.nbt.CompoundTag(), empty);
+        check("没有 Items 的方块实体不产生材料", empty.isEmpty());
+        ContainerNeeds.countBlockEntity(null, empty);
+        ContainerNeeds.countItems(null, empty);
+        ContainerNeeds.countStack(null, empty, 0);
+        check("空数据不崩", empty.isEmpty());
+    }
+
+    private static net.minecraft.nbt.CompoundTag itemEntry(String id, int count) {
+        net.minecraft.nbt.CompoundTag stack = new net.minecraft.nbt.CompoundTag();
+        stack.putString("id", id);
+        stack.putInt("count", count);
+        net.minecraft.nbt.CompoundTag entry = new net.minecraft.nbt.CompoundTag();
+        entry.putInt("slot", 0);
+        entry.put("item", stack);
+        return entry;
+    }
     // ------------------------------------------------------------------
     // 忽略材料：不计入需求/缺口，HUD 不显示
     // ------------------------------------------------------------------
@@ -1296,7 +1358,7 @@ public final class VerifyMod {
     private static final String[] CONFIG_HOTKEYS = {"openKey", "openConfigs", "regionKey"};
 
     private static final String[] CONFIG_HUD_OPTIONS = {
-            "hudEnabled", "countCarried", "hudOnlyMyClaims", "hudClaimsFirst",
+            "hudEnabled", "countCarried", "countContainerContents", "hudOnlyMyClaims", "hudClaimsFirst",
             "hudShowIcons", "hudShowBar",
             "hudRows", "hudScale", "hudAnchor", "hudMarginX", "hudMarginY"};
 

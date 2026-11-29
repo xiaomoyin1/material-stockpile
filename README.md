@@ -28,8 +28,8 @@
 
 | 放哪 | 路径 | 需要的文件 |
 | --- | --- | --- |
-| 客户端 | `F:\我的世界\versions\26.2-Fabric 0.20.1\mods\` | `material_stockpile-2.25.0+mc26.2.jar` + 上面那几个前置 |
-| 服务端 | 服务器目录 `mods\` | `material_stockpile-2.25.0+mc26.2.jar` + `fabric-api`（或至少 `fabric-networking-api-v1`、`fabric-lifecycle-events-v1` 两个模块） |
+| 客户端 | `F:\我的世界\versions\26.2-Fabric 0.20.1\mods\` | `material_stockpile-2.26.0+mc26.2.jar` + 上面那几个前置 |
+| 服务端 | 服务器目录 `mods\` | `material_stockpile-2.26.0+mc26.2.jar` + `fabric-api`（或至少 `fabric-networking-api-v1`、`fabric-lifecycle-events-v1` 两个模块） |
 
 服务端进游戏后 `logs/latest.log` 里能看到 `[备货板] 已加载`；第一次跑会在
 存档目录生成 `material_stockpile.json`，在 `config/` 生成 `material_stockpile-server.json`。
@@ -86,6 +86,17 @@
 
 > 仓库区域要把**放材料的箱子整个包住**，箱子外面的东西不算。
 > 只框箱子，不要顺手把工地也框进去——扫的是区域里所有容器（箱子/木桶/漏斗/潜影盒…）。
+
+## 容器填充物也算备货
+
+投影里如果有**已经装好东西的箱子 / 潜影盒 / 木桶**，Litematica 的材料列表**只算方块**，不算"要塞进去的东西"。本模组会把它们也算进需求：
+
+- 读投影的方块实体 NBT，统计 `Items` 里的每样物品
+- **潜影盒 / 收纳袋会递归展开**（最多 3 层盒中盒）
+- 需求里就包含"填充物"，所以认领、缺口、HUD 全都自动带上它们
+- 配置面板里可以关掉：**容器填充物计入材料**（`countContainerContents`）
+
+> 例：投影里有 3 个装着钻石的潜影盒 → 备货单里除了 3 个潜影盒方块，还会多出 3 × 27 个钻石。
 
 ## 配置面板（和投影一样）
 
@@ -300,7 +311,7 @@ powershell -ExecutionPolicy Bypass -File verify.ps1
 
 - `build.ps1` 会自动把 `fabric-api` bundle 里的内嵌模块解到 `build\fabric-api-libs` 再参与编译。
   默认游戏目录读 `tools\gamedir.txt`（UTF-8），也可 `-GameDir` / `-VersionDir` 指定。
-- `verify.ps1` 离线启动 Minecraft 注册表，跑 **393 项检查**：
+- `verify.ps1` 离线启动 Minecraft 注册表，跑 **400 项检查**：
   元数据、板子 JSON（含认领明细）、**多任务目录 / 玩家选择 / 老存档迁移**、
   **认领规则**（超额拒绝、可撤销、可调低）、容器清点（潜影盒、收纳袋、嵌套深度、过滤）、
   材料条目→需求表、**多任务扫描状态机**（共享预算、冷却重启、变更才发布、区域隔离、超大区域拒绝）、
@@ -375,7 +386,7 @@ material_stockpile/
 ├─ build.ps1                     # 编译 + 打包（离线 javac）
 ├─ verify.ps1                    # 离线校验
 ├─ tools/
-│  ├─ VerifyMod.java             # 校验入口（393 项）
+│  ├─ VerifyMod.java             # 校验入口（400 项）
 │  └─ gamedir.txt                # 默认游戏目录（UTF-8）
 └─ src/main/
    ├─ java/cn/materialstockpile/
@@ -412,6 +423,7 @@ material_stockpile/
    │  ├─ util/CollectDemand.java          # 板子缺口 -> 收集器的请求表
    │  ├─ util/RowBand.java                # Shift+拖动框选：拖拽区域 -> 行号区间
    │  ├─ util/ScrollBar.java              # 滚动条拖动换算
+   │  ├─ util/ContainerNeeds.java          # 投影里容器的填充物统计
    │  ├─ util/WorldKey.java               # 本地模式存档文件命名
    │  ├─ client/QuickCraftBridge.java     # 反射对接 QuickCraft 的自动收集（可选）
    │  ├─ client/StockpileConfigs.java     # 配置面板里的配置项（MaLiLib ConfigBase）

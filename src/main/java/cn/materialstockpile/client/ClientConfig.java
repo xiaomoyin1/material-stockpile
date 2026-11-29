@@ -35,6 +35,8 @@ public final class ClientConfig {
     public boolean hudOnlyMyClaims = true;
     /** 是否把玩家背包里带着的材料也算进「已收集」。 */
     public boolean countCarried = true;
+    /** 是否把投影里容器的内容物（要塞进箱子的东西）也算进材料需求。 */
+    public boolean countContainerContents = true;
     /** HUD 里缺口怎么显示：boxes（默认，按潜影盒）/ items（按个数）。 */
     public String hudCountMode = "boxes";
     /** 只显示还缺的项；关掉就显示全部（按缺口排序）。 */
@@ -93,6 +95,7 @@ public final class ClientConfig {
             fresh.hudClaimsFirst = bool(root, "hudClaimsFirst", fresh.hudClaimsFirst);
             fresh.hudOnlyMyClaims = bool(root, "hudOnlyMyClaims", fresh.hudOnlyMyClaims);
             fresh.countCarried = bool(root, "countCarried", fresh.countCarried);
+            fresh.countContainerContents = bool(root, "countContainerContents", fresh.countContainerContents);
             fresh.hudCountMode = countMode(stringOr(root, "hudCountMode", fresh.hudCountMode));
             fresh.hudRows = Math.max(1, Math.min(40, intOr(root, "hudRows", fresh.hudRows)));
             fresh.hudScale = Math.max(0.5, Math.min(3.0, doubleOr(root, "hudScale", fresh.hudScale)));
@@ -183,6 +186,7 @@ public final class ClientConfig {
             root.addProperty("hudClaimsFirst", config.hudClaimsFirst);
             root.addProperty("hudOnlyMyClaims", config.hudOnlyMyClaims);
             root.addProperty("countCarried", config.countCarried);
+            root.addProperty("countContainerContents", config.countContainerContents);
             root.addProperty("hudCountMode", countMode(config.hudCountMode));
             root.addProperty("hudRows", config.hudRows);
             root.addProperty("hudScale", config.hudScale);

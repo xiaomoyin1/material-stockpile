@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "material_stockpile",
-  "version": "2.25.0",
+  "version": "2.26.0",
   "name": "投影备货板",
   "description": "按投影文件算材料需求，用选区框一片箱子当共享仓库，服务端自动清点，全员 HUD 实时看还差多少。",
   "authors": ["dsh"],

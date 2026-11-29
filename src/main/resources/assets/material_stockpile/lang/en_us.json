@@ -35,6 +35,8 @@
 
   "material_stockpile.config.hud.name.hudEnabled": "Show HUD",
   "material_stockpile.config.hud.comment.hudEnabled": "Master switch for the always-on corner panel.",
+  "material_stockpile.config.hud.name.countContainerContents": "Count container contents",
+  "material_stockpile.config.hud.comment.countContainerContents": "Also count what containers in the projection need to be filled with.",
   "material_stockpile.config.hud.name.countCarried": "Count carried items",
   "material_stockpile.config.hud.comment.countCarried": "Also count what the player is carrying as collected (off = chests only).",
   "material_stockpile.config.hud.name.hudOnlyMyClaims": "Only my claims",

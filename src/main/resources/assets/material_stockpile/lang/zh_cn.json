@@ -35,6 +35,8 @@
 
   "material_stockpile.config.hud.name.hudEnabled": "显示 HUD",
   "material_stockpile.config.hud.comment.hudEnabled": "屏幕角落那块常驻面板的总开关。",
+  "material_stockpile.config.hud.name.countContainerContents": "容器填充物计入材料",
+  "material_stockpile.config.hud.comment.countContainerContents": "把投影里箱子 / 潜影盒要装的东西也算进材料需求。",
   "material_stockpile.config.hud.name.countCarried": "背包也算已收集",
   "material_stockpile.config.hud.comment.countCarried": "把玩家背包里带着的材料也算进「已收集」（关掉就只认箱子里的）。",
   "material_stockpile.config.hud.name.hudOnlyMyClaims": "只看我认领的",
