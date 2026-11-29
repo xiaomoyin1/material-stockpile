@@ -60,7 +60,6 @@ public final class MaterialStockpileClient implements ClientModInitializer {
         if (!inWorld) {
             if (wasInWorld) {
                 wasInWorld = false;
-                LocalHost.onDisconnect();
                 BoardCache.clear();
             }
             return;
@@ -71,8 +70,6 @@ public final class MaterialStockpileClient implements ClientModInitializer {
             hello();
             return;
         }
-
-        LocalHost.onTick(minecraft);
 
         if ((ticks % RESYNC_INTERVAL_TICKS) == 0) {
             hello();

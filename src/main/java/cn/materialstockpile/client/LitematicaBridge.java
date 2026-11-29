@@ -112,8 +112,10 @@ public final class LitematicaBridge {
 
             List<MaterialListEntry> entries = MaterialListUtils.createMaterialListFor(schematic);
             Map<String, Integer> needs = needsFromEntries(entries, 1);
-            // 投影里容器（箱子 / 潜影盒…）要装的东西也算进需求
-            mergeContainerContents(schematic, schematic.getAreas().keySet(), needs);
+            // 容器填充物单独一份：和建筑材料分开认领、分开算缺口
+            Map<String, Integer> fillNeeds = ClientConfig.get().countContainerContents
+                    ? collectContainerContents(schematic, schematic.getAreas().keySet())
+                    : Map.of();
             if (needs.isEmpty()) {
                 return Outcome.error("这个投影里没有方块（或者只有空气）。");
             }
@@ -137,31 +139,81 @@ public final class LitematicaBridge {
             }
 
             // 原理图对象只为算材料而来，算完就让它被回收，不挂进 Litematica 的列表
-            return Outcome.ok(ClientOps.task(taskId, name, fileName, needs, taskBudget()), taskId);
+            return Outcome.ok(ClientOps.task(taskId, name, fileName, needs, fillNeeds, taskBudget()), taskId);
         } catch (Throwable t) {
             return Outcome.error("从文件取材料时出错：" + t);
         }
     }
 
+
+    /** 把容器内容并进需求表（同一种物品相加，封顶 int 上限）。 */
+    /** 按任务 id 在原理图目录里找出对应文件（大小写不敏感，按相对路径归一化比较）。 */
     /**
-     * 把投影里所有容器的**内容物**也算进材料需求（箱子/木桶/潜影盒/漏斗…）。
+     * 按当前任务重新算一遍材料（任务 id 不变），用于把新功能算出来的东西补进任务需求，
+     * 比如以前建的旧任务缺容器填充物。
      *
-     * <p>Litematica 的材料列表只算方块，不算「要塞进箱子里的东西」；
-     * 这里读方块实体 NBT 的 {@code Items}，潜影盒还会递归展开。
-     *
-     * @return 增加了多少种物品（0 表示没有容器或关掉了这个功能）
+     * @return 发出去没有
      */
-    public static int mergeContainerContents(LitematicaSchematic schematic,
-                                             java.util.Collection<String> regions,
-                                             Map<String, Integer> needs) {
-        if (schematic == null || needs == null || regions == null || regions.isEmpty()) {
-            return 0;
+    public static boolean rebuildCurrentTask() {
+        if (!available()) {
+            return false;
         }
-        if (!ClientConfig.get().countContainerContents) {
-            return 0;
+        cn.materialstockpile.net.Board board = cn.materialstockpile.client.BoardCache.board();
+        String id = board == null ? null : board.id;
+        if (id == null || id.isBlank()) {
+            return false;
         }
         try {
-            Map<String, Integer> extra = new java.util.LinkedHashMap<>();
+            if (id.startsWith(cn.materialstockpile.util.FileTaskId.PREFIX)) {
+                java.nio.file.Path file = findSchematicFile(id);
+                if (file == null) {
+                    return false;
+                }
+                Outcome outcome = buildTaskFromFile(file.getParent(), file.getFileName().toString());
+                return outcome != null && !outcome.failed();
+            }
+            SchematicPlacement placement = DataManager.getSchematicPlacementManager()
+                    .getSelectedSchematicPlacement();
+            if (placement == null) {
+                return false;
+            }
+            Outcome outcome = buildTaskFor(placement);
+            return outcome != null && !outcome.failed();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static java.nio.file.Path findSchematicFile(String taskId) {
+        try {
+            java.nio.file.Path base = DataManager.getSchematicsBaseDirectory();
+            if (base == null || !java.nio.file.Files.isDirectory(base)) {
+                return null;
+            }
+            try (java.util.stream.Stream<java.nio.file.Path> stream =
+                         java.nio.file.Files.walk(base, 5)) {
+                return stream.filter(java.nio.file.Files::isRegularFile)
+                        .filter(path -> path.getFileName().toString().toLowerCase(java.util.Locale.ROOT)
+                                .endsWith(".litematic"))
+                        .filter(path -> taskId.equals(cn.materialstockpile.util.FileTaskId.of(
+                                base.relativize(path).toString())))
+                        .findFirst()
+                        .orElse(null);
+            }
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 统计投影里所有容器的内容物（箱子/木桶/潜影盒/漏斗…）。 */
+    /** 统计投影里所有容器的内容物（箱子 / 木桶 / 潜影盒 / 漏斗…）。 */
+    public static Map<String, Integer> collectContainerContents(LitematicaSchematic schematic,
+                                                                java.util.Collection<String> regions) {
+        Map<String, Integer> items = new java.util.LinkedHashMap<>();
+        if (schematic == null || regions == null || regions.isEmpty()) {
+            return items;
+        }
+        try {
             for (String region : regions) {
                 Map<net.minecraft.core.BlockPos, net.minecraft.nbt.CompoundTag> entities;
                 try {
@@ -173,22 +225,15 @@ public final class LitematicaBridge {
                     continue;
                 }
                 for (net.minecraft.nbt.CompoundTag tag : entities.values()) {
-                    cn.materialstockpile.util.ContainerNeeds.countBlockEntity(tag, extra);
+                    cn.materialstockpile.util.ContainerNeeds.countBlockEntity(tag, items);
                 }
             }
-            int added = 0;
-            for (Map.Entry<String, Integer> entry : extra.entrySet()) {
-                needs.merge(entry.getKey(), entry.getValue(),
-                        (a, b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
-                added++;
-            }
-            return added;
         } catch (Throwable t) {
-            cn.materialstockpile.MaterialStockpile.LOGGER.warn(
-                    "[备货板] 统计容器填充物失败（忽略，不影响方块材料）", t);
-            return 0;
+            cn.materialstockpile.MaterialStockpile.LOGGER.warn("[备货板] 统计容器填充物失败", t);
         }
+        return items;
     }
+
 
     private static String relativeToSchematics(java.nio.file.Path file) {
         try {
@@ -219,11 +264,12 @@ public final class LitematicaBridge {
         }
 
         Map<String, Integer> needs = needsFromEntries(entries, Math.max(1, list.getMultiplier()));
-        // 容器填充物（容器里的物品）也要备货
-        if (placement != null && placement.getSchematic() != null) {
-            mergeContainerContents(placement.getSchematic(),
-                    placement.getSchematic().getAreas().keySet(), needs);
-        }
+        // 容器填充物单独一份：和建筑材料分开认领、分开算缺口
+        Map<String, Integer> fillNeeds = ClientConfig.get().countContainerContents
+                && placement != null && placement.getSchematic() != null
+                ? collectContainerContents(placement.getSchematic(),
+                        placement.getSchematic().getAreas().keySet())
+                : Map.of();
         if (needs.isEmpty()) {
             return Outcome.error("算出来 0 种材料：这个投影是空的？");
         }
@@ -239,7 +285,7 @@ public final class LitematicaBridge {
                     ? placement.getName()
                     : "当前投影";
         }
-        return Outcome.ok(ClientOps.task(taskId, name, schematicFileName(placement), needs, taskBudget()), taskId);
+        return Outcome.ok(ClientOps.task(taskId, name, schematicFileName(placement), needs, fillNeeds, taskBudget()), taskId);
     }
 
     /** 投影放置对应的原理图文件名；内存里建的投影没有文件，返回空串。 */
@@ -292,9 +338,9 @@ public final class LitematicaBridge {
      * 把 Litematica 当前选区（框选的一片箱子）做成某份任务的仓库区域报文。
      * 选区有多个子区域时取它们的并集。
      */
-    /** 本地模式不经过网络，材料表可以整张带上；联网时才按报文上限截断。 */
+    /** 材料表按服务端报文上限截断（只走网络）。 */
     private static int taskBudget() {
-        return LocalHost.active() ? Integer.MAX_VALUE : Payloads.MAX_JSON - 512;
+        return Payloads.MAX_JSON - 512;
     }
 
     public static Outcome buildRegion(String taskId) {

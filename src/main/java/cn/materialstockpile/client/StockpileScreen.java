@@ -17,6 +17,7 @@ import fi.dy.masa.malilib.render.GuiContext;
 import fi.dy.masa.malilib.render.RenderUtils;
 import fi.dy.masa.malilib.util.StringUtils;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -65,6 +66,12 @@ public final class StockpileScreen extends GuiBase {
     private int barLeft, barRight, barTop, barHeight, trackTop, trackHeight, scrollRange;
     /** 当前选中的材料（可多选）：点一下加入，再点一下移除。 */
     private final java.util.LinkedHashSet<String> selectedItems = new java.util.LinkedHashSet<>();
+    /** 容器填充物面板的选择（和建筑材料分开）。 */
+    private final java.util.LinkedHashSet<String> selectedFill = new java.util.LinkedHashSet<>();
+    /** 右侧面板：false = 建筑材料，true = 容器填充物。 */
+    private boolean containerView;
+    private int containerScroll;
+    private ButtonGeneric containerButton;
     private ButtonGeneric selectAllButton;
     /** Shift+拖动框选状态。 */
     private boolean bandSelecting;
@@ -123,17 +130,23 @@ public final class StockpileScreen extends GuiBase {
 
         // HUD 开关 / HUD 位置 / 只看认领 / 选区设为仓库 都已经挪进配置面板，这里不再重复摆按钮
         y += 24;
-        this.addButton(new ButtonGeneric(left, y, third, 20,
+        int quarter2 = (width - gap * 3) / 4;
+        this.addButton(new ButtonGeneric(left, y, quarter2, 20,
                         StringUtils.translate("material_stockpile.gui.delete_task")),
                 (button, mouseButton) -> this.applyDelete());
 
+        // 容器材料：切换右侧面板显示「容器填充物」（同一页切换，不另开窗口）
+        this.containerButton = new ButtonGeneric(left + quarter2 + gap, y, quarter2, 20,
+                this.containerButtonLabel());
+        this.addButton(this.containerButton, (button, mouseButton) -> this.toggleContainerView());
+
         // 忽略所选：不计入需求，也不显示在 HUD（和投影材料列表的「忽略」一个意思）
-        this.addButton(new ButtonGeneric(left + third + gap, y, third, 20,
+        this.addButton(new ButtonGeneric(left + (quarter2 + gap) * 2, y, quarter2, 20,
                         StringUtils.translate("material_stockpile.gui.ignore_selected")),
                 (button, mouseButton) -> this.toggleIgnoreSelected());
 
         // 和 Litematica 同款的 MaLiLib 配置面板（含改键）
-        this.addButton(new ButtonGeneric(left + (third + gap) * 2, y, third, 20,
+        this.addButton(new ButtonGeneric(left + (quarter2 + gap) * 3, y, quarter2, 20,
                         StringUtils.translate("material_stockpile.gui.configs")),
                 (button, mouseButton) -> this.openConfigGui());
 
@@ -177,9 +190,7 @@ public final class StockpileScreen extends GuiBase {
             return;
         }
         if (this.send(outcome.json())) {
-            this.status = NetRoute.local()
-                    ? "已把这份投影的材料清单存到本地（本地模式）"
-                    : "已把这份投影的材料清单提交给服务端";
+            this.status = "已把这份投影的材料清单提交给服务端";
         }
     }
 
@@ -223,7 +234,85 @@ public final class StockpileScreen extends GuiBase {
         if (this.send(ClientOps.delete(board.id))) {
             this.status = "已请求删除当前任务";
             this.selectedItems.clear();
+            this.selectedFill.clear();
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 两套收集模式（建筑材料 / 容器填充物）共用的小工具
+    // ------------------------------------------------------------------
+
+    /** 当前面板对应的那套列表。 */
+    private String listKind() {
+        return this.containerView ? ClientOps.LIST_FILL : ClientOps.LIST_BLOCK;
+    }
+
+    /** 当前面板的选择集合。 */
+    private java.util.LinkedHashSet<String> selection() {
+        return this.containerView ? this.selectedFill : this.selectedItems;
+    }
+
+    /** 当前面板的行（已排序）。 */
+    private List<Board.Row> currentRows() {
+        return this.containerView ? BoardCache.board().sortedFillDisplay()
+                : BoardCache.board().sortedForDisplay();
+    }
+
+    /** 当前面板里还缺的行。 */
+    private List<Board.Row> currentMissingRows() {
+        List<Board.Row> out = new ArrayList<>();
+        for (Board.Row row : this.currentRows()) {
+            if (row.missing() > 0 && !this.ignoredInMode(row.id())) {
+                out.add(row);
+            }
+        }
+        return out;
+    }
+
+    private boolean ignoredInMode(String itemId) {
+        Board board = BoardCache.board();
+        return this.containerView ? board.isFillIgnored(itemId) : board.isIgnored(itemId);
+    }
+
+    private String modeName() {
+        return this.containerView ? "填充物" : "材料";
+    }
+
+    /** 容器的按钮文字：当前显示填充物时提示切回材料列表。 */
+    private String containerButtonLabel() {
+        return StringUtils.translate(this.containerView
+                ? "material_stockpile.gui.container_back_to_materials"
+                : "material_stockpile.gui.container_materials");
+    }
+
+    /** 切换右侧面板：建筑材料和容器填充物之间来回切。 */
+    private void toggleContainerView() {
+        this.containerView = !this.containerView;
+        this.selectedItems.clear();
+        this.selectedFill.clear();
+        this.itemScroll = 0;
+        this.containerScroll = 0;
+        if (this.containerButton != null) {
+            this.containerButton.setDisplayString(this.containerButtonLabel());
+        }
+        this.refreshSelectAllLabel();
+        if (!this.containerView) {
+            this.status = "已切回建筑材料列表";
+            return;
+        }
+
+        // 填充物由服务端下发（建任务时客户端把投影里的容器内容一起提交）
+        Board board = BoardCache.board();
+        int fillRows = board.fillRows.size();
+        if (fillRows > 0) {
+            this.status = "容器填充物：" + fillRows + " 种，可单独认领";
+            return;
+        }
+        if (!ClientConfig.get().countContainerContents) {
+            this.status = "任务里没有填充物：配置面板「容器填充物计入备货」关着";
+            return;
+        }
+        this.status = "任务里还没有填充物：点「建任务」重建一次（建任务时会把容器内容一起提交）";
     }
 
     /** 一次认领**所有选中材料**各 +delta；超出各自上限的部分自动截断。 */
@@ -242,7 +331,7 @@ public final class StockpileScreen extends GuiBase {
      * <p>只认领还缺的（仓库里已经收齐的不再占额度），一次最多 ${ClaimPlanner.MAX_BATCH} 项。
      */
     private void claimEverything() {
-        List<Board.Row> rows = BoardCache.board().sortedRows(true);
+        List<Board.Row> rows = this.currentMissingRows();
         if (rows.isEmpty()) {
             this.status = "没有还缺的材料";
             return;
@@ -270,8 +359,7 @@ public final class StockpileScreen extends GuiBase {
         this.submitClaims(ClaimPlanner.planRelease(this.claimable(rows), this.myName()), "已撤销");
     }
 
-    /** 一键全选（缺口 > 0 的材料）/ 再点清空选择。 */
-    /** 忽略 / 取消忽略选中的材料：忽略的不计入需求，也不显示在 HUD。 */
+    /** 忽略 / 取消忽略选中的材料（只影响当前面板那一套列表）。 */
     private void toggleIgnoreSelected() {
         List<Board.Row> rows = this.selectedRows();
         if (rows.isEmpty()) {
@@ -287,21 +375,22 @@ public final class StockpileScreen extends GuiBase {
         int ignored = 0;
         for (Board.Row row : rows) {
             ids.add(row.id());
-            if (board.isIgnored(row.id())) {
+            if (this.ignoredInMode(row.id())) {
                 ignored++;
             }
         }
         // 只要还有没忽略的，就整批忽略；全忽略了再点就是取消
         boolean on = ignored < ids.size();
-        if (this.send(ClientOps.ignore(board.id, ids, on))) {
-            this.status = (on ? "已忽略 " : "已取消忽略 ") + ids.size() + " 项材料";
+        if (this.send(ClientOps.ignore(board.id, this.listKind(), ids, on))) {
+            this.status = (on ? "已忽略 " : "已取消忽略 ") + ids.size() + " 项" + this.modeName();
         }
     }
 
     private void toggleSelectAll() {
-        List<Board.Row> rows = BoardCache.board().sortedRows(true);
-        if (!this.selectedItems.isEmpty()) {
-            this.selectedItems.clear();
+        List<Board.Row> rows = this.currentMissingRows();
+        java.util.LinkedHashSet<String> selected = this.selection();
+        if (!selected.isEmpty()) {
+            selected.clear();
             this.status = "已清空选择";
         } else if (rows.isEmpty()) {
             this.status = "没有还缺的材料";
@@ -311,16 +400,16 @@ public final class StockpileScreen extends GuiBase {
                 if (count >= ClaimPlanner.MAX_BATCH) {
                     break;
                 }
-                this.selectedItems.add(row.id());
+                selected.add(row.id());
                 count++;
             }
-            this.status = "已选中 " + count + " 项材料";
+            this.status = "已选中 " + count + " 项" + this.modeName();
         }
         this.refreshSelectAllLabel();
     }
 
     private String selectAllLabel() {
-        return StringUtils.translate(this.selectedItems.isEmpty()
+        return StringUtils.translate(this.selection().isEmpty()
                 ? "material_stockpile.gui.select_all"
                 : "material_stockpile.gui.clear_selection");
     }
@@ -332,18 +421,18 @@ public final class StockpileScreen extends GuiBase {
     }
 
 
-    /** 认领相关一律跳过「已忽略」的材料。 */
+    /** 认领相关一律跳过当前面板里的「已忽略」项。 */
     private List<Board.Row> claimable(List<Board.Row> rows) {
-        Board board = BoardCache.board();
         List<Board.Row> out = new ArrayList<>();
         for (Board.Row row : rows) {
-            if (!board.isIgnored(row.id())) {
+            if (!this.ignoredInMode(row.id())) {
                 out.add(row);
             }
         }
         return out;
     }
-    /** 把「某项认领到多少」的批量计划发给服务端。 */
+
+    /** 把「某项认领到多少」的批量计划发给服务端（带上当前是哪一套列表）。 */
     private void submitClaims(java.util.Map<String, Integer> plan, String actionVerb) {
         if (plan.isEmpty()) {
             this.status = "没有可变化的认领（可能已经到上限了）";
@@ -354,24 +443,17 @@ public final class StockpileScreen extends GuiBase {
             this.status = "没有选中的任务";
             return;
         }
-        if (!this.send(ClientOps.claimBatch(board.id, plan))) {
+        if (!this.send(ClientOps.claimBatch(board.id, this.listKind(), plan))) {
             return;
         }
-        this.status = actionVerb + " " + plan.size() + " 项材料"
+        this.status = actionVerb + " " + plan.size() + " 项" + this.modeName()
                 + (plan.size() >= ClaimPlanner.MAX_BATCH ? "（一次最多 " + ClaimPlanner.MAX_BATCH + " 项）" : "");
     }
 
-    /** 本地模式的标记：能读箱子 / 读不到箱子（背包不算库存）。 */
-    private static String localBadge() {
-        if (!NetRoute.local()) {
-            return "";
-        }
-        return NetRoute.localContainers() ? "　[本地模式]" : "　[本地模式·读不到箱子]";
-    }
 
     private boolean send(String json) {
         if (!NetRoute.send(json)) {
-            this.status = "没连上服务器，也进不了本地模式";
+            this.status = "服务器没装本模组（或没连上），功能不可用";
             return false;
         }
         return true;
@@ -380,11 +462,12 @@ public final class StockpileScreen extends GuiBase {
     /** 当前选中的材料（按看板里的顺序，跳过已经不存在的）。 */
     private List<Board.Row> selectedRows() {
         List<Board.Row> selected = new ArrayList<>();
-        if (this.selectedItems.isEmpty()) {
+        java.util.LinkedHashSet<String> selection = this.selection();
+        if (selection.isEmpty()) {
             return selected;
         }
-        for (Board.Row row : BoardCache.board().rows) {
-            if (this.selectedItems.contains(row.id())) {
+        for (Board.Row row : this.currentRows()) {
+            if (selection.contains(row.id())) {
                 selected.add(row);
             }
         }
@@ -469,6 +552,14 @@ public final class StockpileScreen extends GuiBase {
         int y = INFO_TOP;
         String mine = this.myName();
 
+        // 本模组只支持「服务端也装」的模式，没装就直接说清楚
+        if (!NetRoute.serverAvailable()) {
+            this.line(ctx, font, left, y,
+                    "⚠ 服务器没有安装本模组：功能不可用（清点箱子、认领、同步都需要服务端版）",
+                    0xFFFF6A6A);
+            y += INFO_LINE_HEIGHT;
+        }
+
         String name = board.name == null || board.name.isBlank() ? "（未选中任务）" : board.name;
         String file = board.fileName == null || board.fileName.isBlank() ? "" : "　文件：" + board.fileName;
         String editor = board.editor == null || board.editor.isBlank() ? "" : "　最近修改：" + board.editor;
@@ -494,6 +585,17 @@ public final class StockpileScreen extends GuiBase {
                 board.isEmpty() ? "" : (board.scanPercent < 100 ? "　（清点中 " + board.scanPercent + "%）" : ""));
         this.line(ctx, font, left, y, progress, board.totalMissing() == 0 ? COLOR_GOOD : COLOR_TEXT);
         y += INFO_LINE_HEIGHT;
+
+        // 填充物是另一套：单独显示自己的缺口，不掺进上面的建筑材料进度
+        if (!board.fillRows.isEmpty()) {
+            String fillLine = String.format("填充物：%d 种　需要 %s　还缺 %s",
+                    board.fillVisibleRows().size(),
+                    ItemIds.count(board.fillTotalNeed()),
+                    ItemIds.count(board.fillTotalMissing()));
+            this.line(ctx, font, left, y, fillLine,
+                    board.fillTotalMissing() == 0 ? COLOR_GOOD : COLOR_MUTED);
+            y += INFO_LINE_HEIGHT;
+        }
 
         String claimLine;
         List<Board.Row> selectedRows = this.selectedRows();
@@ -530,7 +632,7 @@ public final class StockpileScreen extends GuiBase {
         y += INFO_LINE_HEIGHT;
 
         int age = BoardCache.ageSeconds();
-        String state = "状态：" + (age < 0 ? "还没收到数据" : age + " 秒前更新") + localBadge();
+        String state = "状态：" + (age < 0 ? "还没收到数据" : age + " 秒前更新");
         if (!this.status.isBlank()) {
             state += "　" + this.status;
         }
@@ -587,33 +689,43 @@ public final class StockpileScreen extends GuiBase {
         ctx.fill(x, y, x + width, y + height, COLOR_PANEL_BG);
         ctx.outline(x, y, width, height, COLOR_PANEL_BORDER);
 
-        List<Board.Row> rows = board.sortedForDisplay();
+        List<Board.Row> rows = this.currentRows();
         if (rows.isEmpty()) {
             this.line(ctx, font, x + 5, y + 6,
-                    board.name == null || board.name.isBlank()
+                    this.containerView
+                            ? "这份任务还没有容器填充物"
+                            : (board.name == null || board.name.isBlank()
                             ? "左边选一份任务，或点「用当前投影建任务」"
-                            : "这份任务还没有材料清单",
+                            : "这份任务还没有材料清单"),
                     COLOR_MUTED);
             return;
         }
 
         int area = height - 4;
         int contentHeight = rows.size() * ITEM_ROW_HEIGHT;
-        this.itemScroll = Math.max(0, Math.min(this.itemScroll, Math.max(0, contentHeight - area)));
+        int scroll;
+        if (this.containerView) {
+            this.containerScroll = Math.max(0,
+                    Math.min(this.containerScroll, Math.max(0, contentHeight - area)));
+            scroll = this.containerScroll;
+        } else {
+            this.itemScroll = Math.max(0, Math.min(this.itemScroll, Math.max(0, contentHeight - area)));
+            scroll = this.itemScroll;
+        }
 
         String mine = this.myName();
         Board.Row hovered = null;
         // 正在框选时，先把「会被框到」的行标出来
         int[] bandRange = this.bandSelecting
-                ? RowBand.range(this.bandStartY, this.bandCurrentY, y, this.itemScroll,
+                ? RowBand.range(this.bandStartY, this.bandCurrentY, y, scroll,
                 ITEM_ROW_HEIGHT, rows.size())
                 : new int[]{-1, -1};
         ctx.enableScissor(x + 1, y + 1, x + width - 1, y + height - 1);
-        int rowY = y + 2 - this.itemScroll;
+        int rowY = y + 2 - scroll;
         int rowIndex = 0;
         for (Board.Row row : rows) {
             if (rowY + ITEM_ROW_HEIGHT >= y && rowY <= y + height) {
-                boolean selected = this.selectedItems.contains(row.id());
+                boolean selected = this.selection().contains(row.id());
                 boolean inBand = RowBand.covers(bandRange, rowIndex);
                 boolean hovering = mouseX >= x && mouseX <= x + width
                         && mouseY >= rowY && mouseY < rowY + ITEM_ROW_HEIGHT;
@@ -650,9 +762,8 @@ public final class StockpileScreen extends GuiBase {
 
         if (contentHeight > area) {
             int barHeight = Math.max(12, area * area / contentHeight);
-            int barY = y + (int) ((long) (area - barHeight) * this.itemScroll
-                    / Math.max(1, contentHeight - area));
-            this.barLeft = x + width - 6;
+            int barY = y + (int) ((long) (area - barHeight) * scroll
+                    / Math.max(1, contentHeight - area));            this.barLeft = x + width - 6;
             this.barRight = x + width - 1;
             this.barTop = barY;
             this.barHeight = barHeight;
@@ -665,14 +776,19 @@ public final class StockpileScreen extends GuiBase {
         }
     }
 
+    /** 图标：普通物品图标（填充物由服务端下发，客户端不再还原 NBT）。 */
+    private ItemStack iconFor(String itemId, Item item) {
+        return item == null ? ItemStack.EMPTY : new ItemStack(item);
+    }
     private void drawItemRow(GuiContext ctx, Font font, int x, int rowY, int width, Board.Row row, String mine) {
         Item item = ItemIds.item(row.id());
-        if (item != null) {
-            ctx.renderItem(new ItemStack(item), x + 3, rowY);
+        ItemStack icon = this.iconFor(row.id(), item);
+        if (!icon.isEmpty()) {
+            ctx.renderItem(icon, x + 3, rowY);
         }
 
         int rightEdge = x + width - 6;
-        boolean ignored = BoardCache.board().isIgnored(row.id());
+        boolean ignored = this.ignoredInMode(row.id());
         String missingText = ignored ? "已忽略"
                 : (row.done() ? "✓" : "缺 " + ItemIds.count(row.missing()));
         int missingWidth = font.width(missingText);
@@ -819,31 +935,35 @@ public final class StockpileScreen extends GuiBase {
 
     /** 框选落地：把拖拽盖住的行都加进选择（已经在里面的不重复加）。 */
     private void applyBandSelection() {
-        List<Board.Row> rows = BoardCache.board().sortedForDisplay();
-        int[] range = RowBand.range(this.bandStartY, this.bandCurrentY, this.panelTop(),
-                this.itemScroll, ITEM_ROW_HEIGHT, rows.size());
+        List<Board.Row> rows = this.currentRows();
+        int scroll = this.containerView ? this.containerScroll : this.itemScroll;
+        int[] range = RowBand.range(this.bandStartY, this.bandCurrentY,
+                this.panelTop() + (this.containerView ? 12 : 0), scroll,
+                ITEM_ROW_HEIGHT, rows.size());
+        java.util.LinkedHashSet<String> selection = this.selection();
+        String mode = this.modeName();
         if (range[0] < 0) {
-            this.status = "框选没有盖到材料";
+            this.status = "框选没有盖到" + mode;
             return;
         }
         int added = 0;
         for (int i = range[0]; i <= range[1]; i++) {
             String id = rows.get(i).id();
-            if (this.selectedItems.contains(id)) {
+            if (selection.contains(id)) {
                 continue;
             }
-            if (this.selectedItems.size() >= ClaimPlanner.MAX_BATCH) {
+            if (selection.size() >= ClaimPlanner.MAX_BATCH) {
                 this.status = "一次最多选 " + ClaimPlanner.MAX_BATCH + " 项";
                 break;
             }
-            this.selectedItems.add(id);
+            selection.add(id);
             added++;
         }
         this.refreshSelectAllLabel();
         if (added > 0) {
-            this.status = "框选加入 " + added + " 项材料（共选 " + this.selectedItems.size() + " 项）";
+            this.status = "框选加入 " + added + " 项" + mode + "（共选 " + selection.size() + " 项）";
         } else {
-            this.status = "框选范围内都已经选中了（共 " + this.selectedItems.size() + " 项）";
+            this.status = "框选范围内都已经选中了（共选 " + selection.size() + " 项）";
         }
     }
 
@@ -863,19 +983,21 @@ public final class StockpileScreen extends GuiBase {
     }
 
     private void clickItem(int relativeY) {
-        List<Board.Row> rows = BoardCache.board().sortedForDisplay();
-        int index = (relativeY - 2 + this.itemScroll) / ITEM_ROW_HEIGHT;
+        List<Board.Row> rows = this.currentRows();
+        int scroll = this.containerView ? this.containerScroll : this.itemScroll;
+        int index = (relativeY - 2 + scroll) / ITEM_ROW_HEIGHT;
         if (index < 0 || index >= rows.size()) {
             return;
         }
         Board.Row row = rows.get(index);
+        java.util.LinkedHashSet<String> selection = this.selection();
         // 点一下加入选择，再点一下移出——多选就是这么来的
-        if (!this.selectedItems.remove(row.id())) {
-            if (this.selectedItems.size() >= ClaimPlanner.MAX_BATCH) {
+        if (!selection.remove(row.id())) {
+            if (selection.size() >= ClaimPlanner.MAX_BATCH) {
                 this.status = "一次最多选 " + ClaimPlanner.MAX_BATCH + " 项";
                 return;
             }
-            this.selectedItems.add(row.id());
+            selection.add(row.id());
         }
         this.refreshSelectAllLabel();
     }
@@ -895,7 +1017,12 @@ public final class StockpileScreen extends GuiBase {
             this.taskScroll = Math.max(0, this.taskScroll - (int) Math.round(scrollY * TASK_ROW_HEIGHT * 2));
         } else if (mouseX >= this.itemPanelLeft()
                 && mouseX <= this.itemPanelLeft() + this.itemPanelWidth()) {
-            this.itemScroll = Math.max(0, this.itemScroll - (int) Math.round(scrollY * ITEM_ROW_HEIGHT * 2));
+            if (this.containerView) {
+                this.containerScroll = Math.max(0, this.containerScroll
+                        - (int) Math.round(scrollY * ITEM_ROW_HEIGHT * 2));
+            } else {
+                this.itemScroll = Math.max(0, this.itemScroll - (int) Math.round(scrollY * ITEM_ROW_HEIGHT * 2));
+            }
         } else {
             return false;
         }

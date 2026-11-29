@@ -19,6 +19,9 @@ public final class ClientOps {
     public static final String CLAIM_BATCH = "claim_batch";
     public static final String REFRESH = "refresh";
     public static final String IGNORE = "ignore";
+    /** 两套收集模式：建筑材料 / 容器填充物。 */
+    public static final String LIST_BLOCK = "block";
+    public static final String LIST_FILL = "fill";
 
     private ClientOps() {
     }
@@ -48,6 +51,12 @@ public final class ClientOps {
      * <p>本地模式不经过网络，可以直接把整张材料表塞进去，不用担心报文长度。
      */
     public static String task(String id, String name, String fileName, Map<String, Integer> needs, int budget) {
+        return task(id, name, fileName, needs, null, budget);
+    }
+
+    /** 同上，另带一份容器填充物需求（两套列表分开认领）。 */
+    public static String task(String id, String name, String fileName, Map<String, Integer> needs,
+                              Map<String, Integer> fillNeeds, int budget) {
         JsonObject root = new JsonObject();
         root.addProperty("op", TASK);
         root.addProperty("id", id == null ? "" : id);
@@ -76,6 +85,31 @@ public final class ClientOps {
             items.add(item);
         }
         root.add("items", items);
+
+        JsonArray fillItems = new JsonArray();
+        if (fillNeeds != null && !fillNeeds.isEmpty()) {
+            List<Map.Entry<String, Integer>> fillSorted = new ArrayList<>();
+            for (Map.Entry<String, Integer> entry : fillNeeds.entrySet()) {
+                if (entry.getValue() != null && entry.getValue() > 0) {
+                    fillSorted.add(entry);
+                }
+            }
+            fillSorted.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+            int fillBudget = Math.max(200, budget - used);
+            int fillUsed = 0;
+            for (Map.Entry<String, Integer> entry : fillSorted) {
+                int cost = entry.getKey().length() + 12;
+                if (fillUsed + cost > fillBudget) {
+                    break;
+                }
+                fillUsed += cost;
+                JsonArray item = new JsonArray();
+                item.add(entry.getKey());
+                item.add(entry.getValue());
+                fillItems.add(item);
+            }
+        }
+        root.add("fill", fillItems);
         return root.toString();
     }
 
@@ -124,9 +158,15 @@ public final class ClientOps {
      * <p>合成一个报文发出去，服务端只落盘一次、广播一次——不做的话选十项就是十次存档。
      */
     public static String claimBatch(String id, Map<String, Integer> claims) {
+        return claimBatch(id, LIST_BLOCK, claims);
+    }
+
+    /** 同上，但指定哪一套列表（block / fill），两套认领互不影响。 */
+    public static String claimBatch(String id, String list, Map<String, Integer> claims) {
         JsonObject root = new JsonObject();
         root.addProperty("op", CLAIM_BATCH);
         root.addProperty("id", id == null ? "" : id);
+        root.addProperty("list", list == null ? LIST_BLOCK : list);
         JsonArray items = new JsonArray();
         if (claims != null) {
             for (Map.Entry<String, Integer> entry : claims.entrySet()) {
@@ -146,9 +186,15 @@ public final class ClientOps {
 
     /** 忽略 / 取消忽略若干材料（一次提交多项，服务端只保存、广播一次）。 */
     public static String ignore(String id, List<String> itemIds, boolean on) {
+        return ignore(id, LIST_BLOCK, itemIds, on);
+    }
+
+    /** 同上，但指定哪一套列表（block / fill）。 */
+    public static String ignore(String id, String list, List<String> itemIds, boolean on) {
         JsonObject root = new JsonObject();
         root.addProperty("op", IGNORE);
         root.addProperty("id", id == null ? "" : id);
+        root.addProperty("list", list == null ? LIST_BLOCK : list);
         root.addProperty("on", on);
         JsonArray items = new JsonArray();
         if (itemIds != null) {

@@ -35,8 +35,9 @@ public final class ClientConfig {
     public boolean hudOnlyMyClaims = true;
     /** 是否把玩家背包里带着的材料也算进「已收集」。 */
     public boolean countCarried = true;
-    /** 是否把投影里容器的内容物（要塞进箱子的东西）也算进材料需求。 */
+    /** 是否把投影里容器的内容物（要塞进箱子的东西）也算进这份任务的备货需求。 */
     public boolean countContainerContents = true;
+    /** 是否把投影里容器的内容物（要塞进箱子的东西）也算进材料需求。 */
     /** HUD 里缺口怎么显示：boxes（默认，按潜影盒）/ items（按个数）。 */
     public String hudCountMode = "boxes";
     /** 只显示还缺的项；关掉就显示全部（按缺口排序）。 */

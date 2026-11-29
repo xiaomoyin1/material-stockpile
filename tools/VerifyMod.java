@@ -106,11 +106,11 @@ public final class VerifyMod {
             run("滚动条拖动", VerifyMod::checkScrollBar);
             run("忽略材料", VerifyMod::checkIgnore);
             run("容器填充物", VerifyMod::checkContainerNeeds);
+            run("两套收集模式", VerifyMod::checkTwoLists);
             run("区块未加载时保留统计", VerifyMod::checkScanPause);
             run("双箱子只算一次", VerifyMod::checkChestHalves);
             run("配置面板", VerifyMod::checkConfigPanel);
             run("本地模式文件名", VerifyMod::checkWorldKey);
-            run("Servux 读箱子桥接", VerifyMod::checkServuxBridge);
             run("客户端配置默认值", VerifyMod::checkClientDefaults);
             run("QuickCraft 自动收集联动", VerifyMod::checkQuickCraft);
             run("Mixin 注入点", VerifyMod::checkMixinWiring);
@@ -153,7 +153,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.26.0", "2.26.0".equals(meta.get("version").getAsString()));
+            check("version == 2.39.0", "2.39.0".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -962,7 +962,7 @@ public final class VerifyMod {
         check("默认按潜影盒计", "boxes".equals(config.hudCountMode));
         check("默认 HUD 只看自己认领的", config.hudOnlyMyClaims);
         check("默认把背包也算进已收集", config.countCarried);
-        check("默认统计容器填充物", config.countContainerContents);
+        check("默认把容器填充物算进备货", config.countContainerContents);
 
         // 老配置升级：只有「还是老默认值」的才换，自定义的不动
         check("老默认 F9 升级成 M,Z",
@@ -1092,6 +1092,115 @@ public final class VerifyMod {
         check("箱子里的材料被统计", out.getOrDefault("minecraft:stone", 0) == 64
                 && out.getOrDefault("minecraft:glass", 0) == 16);
 
+        // 发射器 / 投掷器 / 漏斗：和箱子一样是 Items 列表
+        for (String kind : new String[]{"dispenser", "dropper", "hopper"}) {
+            net.minecraft.nbt.ListTag list = new net.minecraft.nbt.ListTag();
+            list.add(itemEntry("minecraft:arrow", 32));
+            net.minecraft.nbt.CompoundTag be = new net.minecraft.nbt.CompoundTag();
+            be.putString("id", "minecraft:" + kind);
+            be.put("Items", list);
+            Map<String, Integer> counted = new LinkedHashMap<>();
+            ContainerNeeds.countBlockEntity(be, counted);
+            check(kind + " 里的物品也统计", counted.getOrDefault("minecraft:arrow", 0) == 32);
+        }
+
+        // 装饰陶罐 / 讲台：单件物品的方块实体
+        net.minecraft.nbt.CompoundTag pot = new net.minecraft.nbt.CompoundTag();
+        pot.putString("id", "minecraft:decorated_pot");
+        net.minecraft.nbt.CompoundTag potItem = new net.minecraft.nbt.CompoundTag();
+        potItem.putString("id", "minecraft:wheat");
+        potItem.putInt("count", 8);
+        pot.put("item", potItem);
+        Map<String, Integer> potOut = new LinkedHashMap<>();
+        ContainerNeeds.countBlockEntity(pot, potOut);
+        check("装饰陶罐里的东西也统计", potOut.getOrDefault("minecraft:wheat", 0) == 8);
+
+        net.minecraft.nbt.CompoundTag lectern = new net.minecraft.nbt.CompoundTag();
+        lectern.putString("id", "minecraft:lectern");
+        net.minecraft.nbt.CompoundTag book = new net.minecraft.nbt.CompoundTag();
+        book.putString("id", "minecraft:writable_book");
+        book.putInt("count", 1);
+        lectern.put("Book", book);
+        Map<String, Integer> lecternOut = new LinkedHashMap<>();
+        ContainerNeeds.countBlockEntity(lectern, lecternOut);
+        check("讲台上的书也统计", lecternOut.getOrDefault("minecraft:writable_book", 0) == 1);
+
+        // 模组容器：inventory 列表里直接放物品栈
+        net.minecraft.nbt.CompoundTag modded = new net.minecraft.nbt.CompoundTag();
+        modded.putString("id", "somemod:crate");
+        net.minecraft.nbt.ListTag inv = new net.minecraft.nbt.ListTag();
+        net.minecraft.nbt.CompoundTag stackNoSlot = new net.minecraft.nbt.CompoundTag();
+        stackNoSlot.putString("id", "minecraft:iron_ingot");
+        stackNoSlot.putInt("count", 12);
+        inv.add(stackNoSlot);
+        modded.put("inventory", inv);
+        Map<String, Integer> modOut = new LinkedHashMap<>();
+        ContainerNeeds.countBlockEntity(modded, modOut);
+        check("模组容器 inventory 里的东西也统计", modOut.getOrDefault("minecraft:iron_ingot", 0) == 12);
+
+        // 数量为 1 时 count 会被省略，靠槽位列表也能认出来
+        net.minecraft.nbt.ListTag single = new net.minecraft.nbt.ListTag();
+        net.minecraft.nbt.CompoundTag onlyId = new net.minecraft.nbt.CompoundTag();
+        onlyId.putString("id", "minecraft:torch");
+        net.minecraft.nbt.CompoundTag singleEntry = new net.minecraft.nbt.CompoundTag();
+        singleEntry.putInt("slot", 0);
+        singleEntry.put("item", onlyId);
+        single.add(singleEntry);
+        net.minecraft.nbt.CompoundTag singleBe = new net.minecraft.nbt.CompoundTag();
+        singleBe.putString("id", "minecraft:chest");
+        singleBe.put("Items", single);
+        Map<String, Integer> singleOut = new LinkedHashMap<>();
+        ContainerNeeds.countBlockEntity(singleBe, singleOut);
+        check("省略 count 的单个物品也算 1 个", singleOut.getOrDefault("minecraft:torch", 0) == 1);
+
+        // 新版投影格式：方块实体根标签平铺（带 id / components），不能把方块本身当成物品
+        net.minecraft.nbt.CompoundTag comparator = new net.minecraft.nbt.CompoundTag();
+        comparator.putString("id", "minecraft:comparator");
+        comparator.putInt("x", 81);
+        comparator.putInt("OutputSignal", 0);
+        comparator.put("components", new net.minecraft.nbt.CompoundTag());
+        Map<String, Integer> comparatorOut = new LinkedHashMap<>();
+        ContainerNeeds.countBlockEntity(comparator, comparatorOut);
+        check("方块实体本身不会被当成物品", comparatorOut.isEmpty());
+
+        // 新版 Items 结构：{Slot:0b, count:64, id:"..."}（物品就是条目本身）
+        net.minecraft.nbt.ListTag flatItems = new net.minecraft.nbt.ListTag();
+        net.minecraft.nbt.CompoundTag flatEntry = new net.minecraft.nbt.CompoundTag();
+        flatEntry.putByte("Slot", (byte) 0);
+        flatEntry.putInt("count", 64);
+        flatEntry.putString("id", "minecraft:powered_rail");
+        flatItems.add(flatEntry);
+        net.minecraft.nbt.CompoundTag dropper = new net.minecraft.nbt.CompoundTag();
+        dropper.putString("id", "minecraft:dropper");
+        dropper.put("components", new net.minecraft.nbt.CompoundTag());
+        dropper.put("Items", flatItems);
+        Map<String, Integer> dropperOut = new LinkedHashMap<>();
+        ContainerNeeds.countBlockEntity(dropper, dropperOut);
+        check("新版平铺 Items 也能统计", dropperOut.getOrDefault("minecraft:powered_rail", 0) == 64);
+        check("发射器本身没被算进去", !dropperOut.containsKey("minecraft:dropper"));
+
+        // 潜影盒物品：components 里的 container 是列表（新版）
+        net.minecraft.nbt.ListTag containerList = new net.minecraft.nbt.ListTag();
+        net.minecraft.nbt.CompoundTag inner = new net.minecraft.nbt.CompoundTag();
+        net.minecraft.nbt.CompoundTag innerItem = new net.minecraft.nbt.CompoundTag();
+        innerItem.putString("id", "minecraft:carrot");
+        innerItem.putInt("count", 64);
+        inner.putInt("slot", 0);
+        inner.put("item", innerItem);
+        containerList.add(inner);
+        net.minecraft.nbt.CompoundTag shulkerComps = new net.minecraft.nbt.CompoundTag();
+        shulkerComps.put("minecraft:container", containerList);
+        net.minecraft.nbt.CompoundTag shulkerItem = new net.minecraft.nbt.CompoundTag();
+        shulkerItem.putString("id", "minecraft:shulker_box");
+        shulkerItem.putInt("count", 1);
+        shulkerItem.put("components", shulkerComps);
+        Map<String, Integer> shulkerItemOut = new LinkedHashMap<>();
+        ContainerNeeds.countStack(shulkerItem, shulkerItemOut, 0);
+        check("潜影盒物品里的东西（列表写法）也统计",
+                shulkerItemOut.getOrDefault("minecraft:carrot", 0) == 64);
+
+
+
         // 潜影盒里的东西：容器组件
         net.minecraft.nbt.CompoundTag shulker = new net.minecraft.nbt.CompoundTag();
         shulker.putString("id", "minecraft:shulker_box");
@@ -1139,6 +1248,59 @@ public final class VerifyMod {
     // ------------------------------------------------------------------
     // 忽略材料：不计入需求/缺口，HUD 不显示
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // 两套收集模式：建筑材料 / 容器填充物，分开认领、分开算缺口
+    // ------------------------------------------------------------------
+
+    private static void checkTwoLists() {
+        TaskData task = new TaskData();
+        task.id = "two-lists";
+        task.required.put("minecraft:stone", 100);
+        task.fillRequired.put("minecraft:carrot", 64);
+        task.stored.put("minecraft:stone", 40);
+        task.stored.put("minecraft:carrot", 0);
+
+        check("两套需求各自独立", task.requiredTotal(TaskData.LIST_BLOCK) == 100
+                && task.requiredTotal(TaskData.LIST_FILL) == 64);
+        check("两套缺口各自独立", task.missingTotal(TaskData.LIST_BLOCK) == 60
+                && task.missingTotal(TaskData.LIST_FILL) == 64);
+
+        check("建筑材料的认领成功", task.setClaim(TaskData.LIST_BLOCK, "minecraft:stone", "Alice", 60) == null);
+        check("填充物的认领成功", task.setClaim(TaskData.LIST_FILL, "minecraft:carrot", "Bob", 64) == null);
+        check("两套认领互不影响", task.claimedTotal(TaskData.LIST_BLOCK, "minecraft:stone") == 60
+                && task.claimedBy(TaskData.LIST_FILL, "minecraft:carrot", "Bob") == 64);
+        check("填充物列表里认领不会串到建筑材料", task.claimedTotal(TaskData.LIST_BLOCK, "minecraft:carrot") == 0);
+        check("建筑材料超额仍会拒绝",
+                task.setClaim(TaskData.LIST_BLOCK, "minecraft:stone", "Bob", 100) != null);
+
+        Board board = task.snapshot();
+        check("快照里有填充物行", board.fillRows.size() == 1
+                && "minecraft:carrot".equals(board.fillRows.get(0).id()));
+        check("快照填充物带认领人",
+                board.fillRows.get(0).claimTotal() == 64);
+        check("建筑材料和填充物缺口分开", board.totalMissing() == 60 && board.fillTotalMissing() == 64);
+
+        TaskData back = TaskData.fromJson(task.toJson());
+        check("填充物需求能存档往返", back.fillRequired.getOrDefault("minecraft:carrot", 0) == 64);
+        check("填充物认领能存档往返", back.claimedBy(TaskData.LIST_FILL, "minecraft:carrot", "Bob") == 64);
+
+        task.setIgnored(TaskData.LIST_FILL, "minecraft:carrot", true);
+        check("填充物忽略独立", TaskData.fromJson(task.toJson()).fillIgnored.contains("minecraft:carrot"));
+        check("忽略填充物不影响建筑材料", !task.ignored.contains("minecraft:carrot"));
+
+        String taskJson = ClientOps.task("two-lists", "测试", "",
+                Map.of("minecraft:stone", 100), Map.of("minecraft:carrot", 64), 30000);
+        check("任务报文里带 fill",
+                taskJson.contains("\"fill\"") && taskJson.contains("minecraft:carrot"));
+        check("认领报文带 list=fill",
+                ClientOps.claimBatch("two-lists", ClientOps.LIST_FILL, Map.of("minecraft:carrot", 64))
+                        .contains("\"list\":\"fill\""));
+
+        String boardJson = board.toJson();
+        Board parsedBoard = Board.fromJson(boardJson);
+        check("看板报文带 fill 行", parsedBoard.fillRows.size() == 1);
+    }
 
     private static void checkIgnore() {
         TaskData task = new TaskData();
@@ -1291,42 +1453,6 @@ public final class VerifyMod {
     // Servux 读箱子：核对 Litematica 里我们用到的那几个 API 还在
     // ------------------------------------------------------------------
 
-    private static void checkServuxBridge() {
-        ClassLoader loader = VerifyMod.class.getClassLoader();
-        Class<?> manager;
-        try {
-            manager = Class.forName("fi.dy.masa.litematica.data.EntityDataManager", false, loader);
-        } catch (Throwable t) {
-            print("[SKIP] 没装 Litematica，跳过 Servux 桥接检查");
-            return;
-        }
-        try {
-            check("Litematica 有 EntityDataManager.getInstance()", manager.getMethod("getInstance") != null);
-            check("有 hasServuxServer()", manager.getMethod("hasServuxServer") != null);
-            check("有 isEnabled()（实体数据同步开关）", manager.getMethod("isEnabled") != null);
-            check("有 isBackupEnabled()", manager.getMethod("isBackupEnabled") != null);
-            check("有 requestMetadata()（探测 Servux）", manager.getMethod("requestMetadata") != null);
-            check("有 getBlockInventoryWrapped(Level,BlockPos,boolean)",
-                    manager.getMethod("getBlockInventoryWrapped",
-                            net.minecraft.world.level.Level.class,
-                            net.minecraft.core.BlockPos.class,
-                            boolean.class) != null);
-            check("返回的是容器",
-                    manager.getMethod("getBlockInventoryWrapped",
-                            net.minecraft.world.level.Level.class,
-                            net.minecraft.core.BlockPos.class,
-                            boolean.class).getReturnType() == net.minecraft.world.Container.class);
-            check("hasServuxServer() 返回 boolean",
-                    manager.getMethod("hasServuxServer").getReturnType() == boolean.class);
-
-            Class<?> handler = Class.forName(
-                    "fi.dy.masa.litematica.network.ServuxLitematicaHandler", false, loader);
-            check("Litematica 内置 Servux 客户端协议", handler.getField("CHANNEL_ID") != null);
-        } catch (Throwable t) {
-            check("Servux 桥接接口核对未抛异常", false);
-            print("        " + t);
-        }
-    }
     // ------------------------------------------------------------------
     // 本地模式：存档 -> 文件名
     // ------------------------------------------------------------------

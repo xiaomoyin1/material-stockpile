@@ -38,7 +38,7 @@ public final class StockpileConfigs {
     public static final ConfigBoolean HUD_CLAIMS_FIRST =
             new ConfigBoolean("hudClaimsFirst", true).apply(HUD_CATEGORY);
     /** 背包里带着的材料也算进「已收集」。 */
-    /** 投影里容器要装的东西也算进材料需求（容器填充物备货）。 */
+    /** 投影里容器要装的东西也算进这份任务的备货需求。 */
     public static final ConfigBoolean COUNT_CONTAINER_CONTENTS =
             new ConfigBoolean("countContainerContents", true).apply(HUD_CATEGORY);
     public static final ConfigBoolean COUNT_CARRIED =
@@ -70,6 +70,7 @@ public final class StockpileConfigs {
     /** 面板「HUD」分组的顺序。 */
     public static final List<IConfigBase> HUD_OPTIONS = List.of(
             HUD_ENABLED, COUNT_CARRIED, COUNT_CONTAINER_CONTENTS, HUD_ONLY_MY_CLAIMS, HUD_CLAIMS_FIRST,
+            HUD_SHOW_ICONS, HUD_SHOW_BAR,
             HUD_ROWS, HUD_SCALE, HUD_ANCHOR, HUD_MARGIN_X, HUD_MARGIN_Y);
 
     private StockpileConfigs() {

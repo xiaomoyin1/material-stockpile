@@ -36,6 +36,55 @@ public final class Board {
 
     public List<Row> rows = new ArrayList<>();
 
+    /** 容器填充物那一套需求：和建筑材料分开认领、分开算缺口。 */
+    public List<Row> fillRows = new ArrayList<>();
+    /** 被忽略的填充物。 */
+    public final java.util.LinkedHashSet<String> fillIgnored = new java.util.LinkedHashSet<>();
+
+    public boolean isFillIgnored(String itemId) {
+        return itemId != null && this.fillIgnored.contains(itemId);
+    }
+
+    /** 填充物里没被忽略的行。 */
+    public List<Row> fillVisibleRows() {
+        List<Row> list = new ArrayList<>();
+        for (Row row : this.fillRows) {
+            if (!isFillIgnored(row.id())) {
+                list.add(row);
+            }
+        }
+        return list;
+    }
+
+    public long fillTotalNeed() {
+        long sum = 0;
+        for (Row row : this.fillRows) {
+            if (!isFillIgnored(row.id())) {
+                sum += row.need();
+            }
+        }
+        return sum;
+    }
+
+    public long fillTotalMissing() {
+        long sum = 0;
+        for (Row row : this.fillRows) {
+            if (!isFillIgnored(row.id())) {
+                sum += row.missing();
+            }
+        }
+        return sum;
+    }
+
+    /** 填充物面板的排序：没齐的在前，忽略的在后。 */
+    public List<Row> sortedFillDisplay() {
+        List<Row> list = new ArrayList<>(this.fillVisibleRows());
+        list.sort(Comparator.comparingInt((Row row) -> isFillIgnored(row.id()) ? 2 : (row.done() ? 1 : 0))
+                .thenComparing(Comparator.comparingInt(Row::missing).reversed())
+                .thenComparing(Row::id));
+        return list;
+    }
+
     /** 这份任务里被忽略的材料 id（忽略的不计入需求/缺口，HUD 里也不显示）。 */
     public final java.util.LinkedHashSet<String> ignored = new java.util.LinkedHashSet<>();
 
@@ -246,6 +295,32 @@ public final class Board {
             root.add("ignore", ignoreArray);
         }
         root.add("items", items);
+        if (!this.fillRows.isEmpty()) {
+            JsonArray fillItems = new JsonArray();
+            for (Row row : this.fillRows) {
+                JsonArray entry = new JsonArray();
+                entry.add(row.id());
+                entry.add(row.need());
+                entry.add(row.got());
+                JsonArray fillClaims = new JsonArray();
+                for (Claim claim : row.claims()) {
+                    JsonArray pair = new JsonArray();
+                    pair.add(claim.player());
+                    pair.add(claim.amount());
+                    fillClaims.add(pair);
+                }
+                entry.add(fillClaims);
+                fillItems.add(entry);
+            }
+            root.add("fill", fillItems);
+        }
+        if (!this.fillIgnored.isEmpty()) {
+            JsonArray fillIgnoreArray = new JsonArray();
+            for (String itemId : this.fillIgnored) {
+                fillIgnoreArray.add(itemId);
+            }
+            root.add("fillIgnore", fillIgnoreArray);
+        }
         return root.toString();
     }
 
@@ -310,6 +385,41 @@ public final class Board {
                         }
                     }
                     board.rows.add(new Row(id, need, got, claims));
+                }
+            }
+            if (root.has("fillIgnore") && root.get("fillIgnore").isJsonArray()) {
+                for (JsonElement element : root.getAsJsonArray("fillIgnore")) {
+                    if (!element.isJsonNull()) {
+                        board.fillIgnored.add(element.getAsString());
+                    }
+                }
+            }
+            if (root.has("fill") && root.get("fill").isJsonArray()) {
+                for (JsonElement element : root.getAsJsonArray("fill")) {
+                    if (!element.isJsonArray()) {
+                        continue;
+                    }
+                    JsonArray entry = element.getAsJsonArray();
+                    if (entry.size() < 2) {
+                        continue;
+                    }
+                    String fillId = entry.get(0).getAsString();
+                    int fillNeed = Math.max(0, entry.get(1).getAsInt());
+                    int fillGot = entry.size() > 2 ? Math.max(0, entry.get(2).getAsInt()) : 0;
+                    List<Claim> fillClaims = new ArrayList<>();
+                    if (entry.size() > 3 && entry.get(3).isJsonArray()) {
+                        for (JsonElement claimElement : entry.get(3).getAsJsonArray()) {
+                            if (!claimElement.isJsonArray()) {
+                                continue;
+                            }
+                            JsonArray pair = claimElement.getAsJsonArray();
+                            if (pair.size() >= 2) {
+                                fillClaims.add(new Claim(pair.get(0).getAsString(),
+                                        Math.max(0, pair.get(1).getAsInt())));
+                            }
+                        }
+                    }
+                    board.fillRows.add(new Row(fillId, fillNeed, fillGot, fillClaims));
                 }
             }
         } catch (Throwable ignored) {

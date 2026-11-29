@@ -30,6 +30,8 @@ public final class TaskData {
     /** 来源投影文件名（{@code 主塔.litematic}）。老存档没有这个字段，读出来就是空。 */
     public String fileName = "";
     public final LinkedHashMap<String, Integer> required = new LinkedHashMap<>();
+    /** 容器填充物那一套需求：和建筑材料分开认领、分开算缺口。 */
+    public final LinkedHashMap<String, Integer> fillRequired = new LinkedHashMap<>();
     public boolean hasBox;
     public String dim = "";
     public int[] box = {0, 0, 0, 0, 0, 0};
@@ -39,6 +41,9 @@ public final class TaskData {
     /** 被忽略的材料 id：不计入需求，也不显示在 HUD 上。 */
     public final java.util.LinkedHashSet<String> ignored = new java.util.LinkedHashSet<>();
     public final LinkedHashMap<String, LinkedHashMap<String, Integer>> claims = new LinkedHashMap<>();
+    /** 填充物自己的忽略列表和认领表。 */
+    public final java.util.LinkedHashSet<String> fillIgnored = new java.util.LinkedHashSet<>();
+    public final LinkedHashMap<String, LinkedHashMap<String, Integer>> fillClaims = new LinkedHashMap<>();
 
     // ---- 运行期 ----
     public final transient Map<String, Integer> stored = new HashMap<>();
@@ -46,31 +51,53 @@ public final class TaskData {
     public transient long lastScanMillis;
     public transient boolean dirty;
 
-    public int requiredCount() {
+    /** 两套收集模式：建筑材料 / 容器填充物。 */
+    public static final String LIST_BLOCK = "block";
+    public static final String LIST_FILL = "fill";
+
+    public static boolean isFillList(String list) {
+        return LIST_FILL.equals(list);
+    }
+
+    private LinkedHashMap<String, Integer> requiredOf(String list) {
+        return isFillList(list) ? this.fillRequired : this.required;
+    }
+
+    private LinkedHashMap<String, LinkedHashMap<String, Integer>> claimsOf(String list) {
+        return isFillList(list) ? this.fillClaims : this.claims;
+    }
+
+    private java.util.Set<String> ignoredOf(String list) {
+        return isFillList(list) ? this.fillIgnored : this.ignored;
+    }
+
+    public int requiredCount(String list) {
+        java.util.Set<String> skip = ignoredOf(list);
         int count = 0;
-        for (String itemId : this.required.keySet()) {
-            if (!this.ignored.contains(itemId)) {
+        for (String itemId : requiredOf(list).keySet()) {
+            if (!skip.contains(itemId)) {
                 count++;
             }
         }
         return count;
     }
 
-    public long requiredTotal() {
+    public long requiredTotal(String list) {
+        java.util.Set<String> skip = ignoredOf(list);
         long sum = 0;
-        for (Map.Entry<String, Integer> entry : this.required.entrySet()) {
-            if (this.ignored.contains(entry.getKey())) {
-                continue;
+        for (Map.Entry<String, Integer> entry : requiredOf(list).entrySet()) {
+            if (!skip.contains(entry.getKey())) {
+                sum += entry.getValue();
             }
-            sum += entry.getValue();
         }
         return sum;
     }
 
-    public long missingTotal() {
+    public long missingTotal(String list) {
+        java.util.Set<String> skip = ignoredOf(list);
         long sum = 0;
-        for (Map.Entry<String, Integer> entry : this.required.entrySet()) {
-            if (this.ignored.contains(entry.getKey())) {
+        for (Map.Entry<String, Integer> entry : requiredOf(list).entrySet()) {
+            if (skip.contains(entry.getKey())) {
                 continue;
             }
             sum += Math.max(0, entry.getValue() - this.stored.getOrDefault(entry.getKey(), 0));
@@ -78,25 +105,45 @@ public final class TaskData {
         return sum;
     }
 
-    public long storedTotal() {
+    public long storedTotal(String list) {
         long sum = 0;
-        for (String id : this.required.keySet()) {
+        for (String id : requiredOf(list).keySet()) {
             sum += Math.max(0, this.stored.getOrDefault(id, 0));
         }
         return sum;
     }
 
-    public double progress() {
-        long need = this.requiredTotal();
+    public double progress(String list) {
+        long need = requiredTotal(list);
         if (need <= 0) {
             return 1.0;
         }
-        return Math.max(0.0, Math.min(1.0, (double) (need - this.missingTotal()) / (double) need));
+        return Math.max(0.0, Math.min(1.0, (double) (need - missingTotal(list)) / (double) need));
     }
 
-    /** 某个物品总共被认领了多少。 */
-    public int claimedTotal(String itemId) {
-        LinkedHashMap<String, Integer> byPlayer = this.claims.get(itemId);
+    public int requiredCount() {
+        return requiredCount(LIST_BLOCK);
+    }
+
+    public long requiredTotal() {
+        return requiredTotal(LIST_BLOCK);
+    }
+
+    public long missingTotal() {
+        return missingTotal(LIST_BLOCK);
+    }
+
+    public long storedTotal() {
+        return storedTotal(LIST_BLOCK);
+    }
+
+    public double progress() {
+        return progress(LIST_BLOCK);
+    }
+
+    /** 某个物品总共被认领了多少（指定那一套列表）。 */
+    public int claimedTotal(String list, String itemId) {
+        LinkedHashMap<String, Integer> byPlayer = claimsOf(list).get(itemId);
         if (byPlayer == null) {
             return 0;
         }
@@ -107,12 +154,21 @@ public final class TaskData {
         return sum;
     }
 
-    public int claimedBy(String itemId, String playerName) {
-        LinkedHashMap<String, Integer> byPlayer = this.claims.get(itemId);
+    public int claimedBy(String list, String itemId, String playerName) {
+        LinkedHashMap<String, Integer> byPlayer = claimsOf(list).get(itemId);
         if (byPlayer == null || playerName == null) {
             return 0;
         }
         return byPlayer.getOrDefault(playerName, 0);
+    }
+
+    /** 某个物品总共被认领了多少（建筑材料）。 */
+    public int claimedTotal(String itemId) {
+        return claimedTotal(LIST_BLOCK, itemId);
+    }
+
+    public int claimedBy(String itemId, String playerName) {
+        return claimedBy(LIST_BLOCK, itemId, playerName);
     }
 
     /**
@@ -121,7 +177,14 @@ public final class TaskData {
      * @return 出错信息；成功返回 null
      */
     public String setClaim(String itemId, String playerName, int amount) {
-        Integer need = this.required.get(itemId);
+        return setClaim(LIST_BLOCK, itemId, playerName, amount);
+    }
+
+    /**
+     * 同上，但指定哪一套列表（建筑材料 / 容器填充物）。两套认领完全独立。
+     */
+    public String setClaim(String list, String itemId, String playerName, int amount) {
+        Integer need = requiredOf(list).get(itemId);
         if (need == null) {
             return "任务里没有这种材料";
         }
@@ -129,22 +192,23 @@ public final class TaskData {
             return "拿不到玩家名";
         }
         int wanted = Math.max(0, Math.min(amount, MAX_CLAIM));
-        int others = this.claimedTotal(itemId) - this.claimedBy(itemId, playerName);
+        int others = this.claimedTotal(list, itemId) - this.claimedBy(list, itemId, playerName);
         if ((long) others + wanted > need) {
             return String.format("认领超了：这项需求 %d，别人已认领 %d，你最多再认领 %d",
                     need, others, Math.max(0, need - others));
         }
 
+        LinkedHashMap<String, LinkedHashMap<String, Integer>> claimMap = claimsOf(list);
         if (wanted == 0) {
-            LinkedHashMap<String, Integer> byPlayer = this.claims.get(itemId);
+            LinkedHashMap<String, Integer> byPlayer = claimMap.get(itemId);
             if (byPlayer != null) {
                 byPlayer.remove(playerName);
                 if (byPlayer.isEmpty()) {
-                    this.claims.remove(itemId);
+                    claimMap.remove(itemId);
                 }
             }
         } else {
-            this.claims.computeIfAbsent(itemId, key -> new LinkedHashMap<>()).put(playerName, wanted);
+            claimMap.computeIfAbsent(itemId, key -> new LinkedHashMap<>()).put(playerName, wanted);
         }
         this.version++;
         return null;
@@ -156,10 +220,16 @@ public final class TaskData {
      * @return 有没有变化
      */
     public boolean setIgnored(String itemId, boolean ignore) {
-        if (itemId == null || itemId.isBlank() || !this.required.containsKey(itemId)) {
+        return setIgnored(LIST_BLOCK, itemId, ignore);
+    }
+
+    /** 同上，但指定哪一套列表。 */
+    public boolean setIgnored(String list, String itemId, boolean ignore) {
+        if (itemId == null || itemId.isBlank() || !requiredOf(list).containsKey(itemId)) {
             return false;
         }
-        boolean changed = ignore ? this.ignored.add(itemId) : this.ignored.remove(itemId);
+        java.util.Set<String> skip = ignoredOf(list);
+        boolean changed = ignore ? skip.add(itemId) : skip.remove(itemId);
         if (changed) {
             this.version++;
         }
@@ -185,6 +255,7 @@ public final class TaskData {
         board.fileName = this.fileName;
         board.hasBox = this.hasBox;
         board.ignored.addAll(this.ignored);
+        board.fillIgnored.addAll(this.fillIgnored);
         board.boxLoaded = !this.scan.waitingForChunk;
         board.dim = this.dim;
         board.box = this.box.clone();
@@ -200,6 +271,18 @@ public final class TaskData {
                 }
             }
             board.rows.add(new Board.Row(itemId, entry.getValue(),
+                    Math.max(0, this.stored.getOrDefault(itemId, 0)), claims));
+        }
+        for (Map.Entry<String, Integer> entry : this.fillRequired.entrySet()) {
+            String itemId = entry.getKey();
+            List<Board.Claim> claims = new ArrayList<>();
+            LinkedHashMap<String, Integer> byPlayer = this.fillClaims.get(itemId);
+            if (byPlayer != null) {
+                for (Map.Entry<String, Integer> claim : byPlayer.entrySet()) {
+                    claims.add(new Board.Claim(claim.getKey(), claim.getValue()));
+                }
+            }
+            board.fillRows.add(new Board.Row(itemId, entry.getValue(),
                     Math.max(0, this.stored.getOrDefault(itemId, 0)), claims));
         }
         return board;
@@ -299,6 +382,32 @@ public final class TaskData {
             claimsJson.add(entry.getKey(), byPlayer);
         }
         root.add("claims", claimsJson);
+
+        if (!this.fillRequired.isEmpty()) {
+            JsonObject fillItems = new JsonObject();
+            for (Map.Entry<String, Integer> entry : this.fillRequired.entrySet()) {
+                fillItems.addProperty(entry.getKey(), entry.getValue());
+            }
+            root.add("fillRequired", fillItems);
+        }
+        if (!this.fillIgnored.isEmpty()) {
+            JsonArray fillIgnoreArray = new JsonArray();
+            for (String itemId : this.fillIgnored) {
+                fillIgnoreArray.add(itemId);
+            }
+            root.add("fillIgnore", fillIgnoreArray);
+        }
+        if (!this.fillClaims.isEmpty()) {
+            JsonObject fillClaimsJson = new JsonObject();
+            for (Map.Entry<String, LinkedHashMap<String, Integer>> entry : this.fillClaims.entrySet()) {
+                JsonObject byPlayer = new JsonObject();
+                for (Map.Entry<String, Integer> claim : entry.getValue().entrySet()) {
+                    byPlayer.addProperty(claim.getKey(), claim.getValue());
+                }
+                fillClaimsJson.add(entry.getKey(), byPlayer);
+            }
+            root.add("fillClaims", fillClaimsJson);
+        }
         return root;
     }
 
@@ -354,6 +463,39 @@ public final class TaskData {
                 }
                 if (!byPlayer.isEmpty()) {
                     task.claims.put(entry.getKey(), byPlayer);
+                }
+            }
+        }
+
+        if (root.has("fillRequired") && root.get("fillRequired").isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject("fillRequired").entrySet()) {
+                int need = entry.getValue().getAsInt();
+                if (need > 0 && task.fillRequired.size() < MAX_ITEMS) {
+                    task.fillRequired.put(entry.getKey(), Math.min(need, MAX_NEED));
+                }
+            }
+        }
+        if (root.has("fillIgnore") && root.get("fillIgnore").isJsonArray()) {
+            for (JsonElement element : root.getAsJsonArray("fillIgnore")) {
+                if (!element.isJsonNull()) {
+                    task.fillIgnored.add(element.getAsString());
+                }
+            }
+        }
+        if (root.has("fillClaims") && root.get("fillClaims").isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject("fillClaims").entrySet()) {
+                if (!entry.getValue().isJsonObject() || !task.fillRequired.containsKey(entry.getKey())) {
+                    continue;
+                }
+                LinkedHashMap<String, Integer> byPlayer = new LinkedHashMap<>();
+                for (Map.Entry<String, JsonElement> claim : entry.getValue().getAsJsonObject().entrySet()) {
+                    int amount = claim.getValue().getAsInt();
+                    if (amount > 0) {
+                        byPlayer.put(claim.getKey(), Math.min(amount, MAX_CLAIM));
+                    }
+                }
+                if (!byPlayer.isEmpty()) {
+                    task.fillClaims.put(entry.getKey(), byPlayer);
                 }
             }
         }

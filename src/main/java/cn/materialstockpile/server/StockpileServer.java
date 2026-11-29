@@ -153,7 +153,60 @@ public final class StockpileServer {
 
         Map<String, Integer> needs = new HashMap<>();
         Set<String> unknown = new LinkedHashSet<>();
-        for (JsonElement element : root.getAsJsonArray("items")) {
+        parseNeeds(root.getAsJsonArray("items"), needs, unknown);
+
+        // 容器填充物是另一套需求（分开认领、分开算缺口）
+        Map<String, Integer> fillNeeds = new HashMap<>();
+        if (root.has("fill") && root.get("fill").isJsonArray()) {
+            parseNeeds(root.getAsJsonArray("fill"), fillNeeds, unknown);
+        }
+
+        if (needs.isEmpty()) {
+            reply(player, "§c没有解析到有效材料（投影材料列表是空的？先在 Litematica 里打开一次材料列表）。");
+            return;
+        }
+
+        TaskData task = STATE.ensureTask(stringOr(root, "id", ""));
+        task.required.clear();
+        task.required.putAll(needs);
+        task.fillRequired.clear();
+        task.fillRequired.putAll(fillNeeds);
+        task.name = stringOr(root, "name", "");
+        if (task.name.length() > 64) {
+            task.name = task.name.substring(0, 64);
+        }
+        task.fileName = stringOr(root, "file", "");
+        if (task.fileName.length() > 96) {
+            task.fileName = task.fileName.substring(0, 96);
+        }
+        task.editor = nameOf(player);
+        task.version++;
+        task.invalidateScan();
+        task.claims.keySet().removeIf(itemId -> !task.required.containsKey(itemId));
+        task.fillClaims.keySet().removeIf(itemId -> !task.fillRequired.containsKey(itemId));
+        task.fillIgnored.removeIf(itemId -> !task.fillRequired.containsKey(itemId));
+
+        // 提交者自动切换到这份任务，省一次点击
+        STATE.select(nameOf(player), task.id);
+        STATE.save(server);
+        broadcastAll();
+        sendBoard(player);
+
+        String suffix = unknown.isEmpty() ? "" : "，忽略了 " + unknown.size() + " 个本服不存在的物品";
+        String fillPart = task.fillRequired.isEmpty() ? ""
+                : String.format("（其中填充物 %d 种 / %s 个）", task.fillRequired.size(),
+                ItemIds.count(task.requiredTotal(TaskData.LIST_FILL)));
+        reply(player, String.format("§a已保存任务：§f%s§a，%d 种材料，共 %s 个%s%s。",
+                task.name.isBlank() ? "未命名投影" : task.name,
+                task.requiredCount(), ItemIds.count(task.requiredTotal()), suffix, fillPart));
+    }
+
+    /** 解析 {@code [[物品id, 数量], ...]} 这类需求数组，越界/未知物品都跳过。 */
+    private static void parseNeeds(JsonArray array, Map<String, Integer> out, Set<String> unknown) {
+        if (array == null) {
+            return;
+        }
+        for (JsonElement element : array) {
             if (!element.isJsonArray()) {
                 continue;
             }
@@ -176,43 +229,11 @@ public final class StockpileServer {
                 continue;
             }
             int capped = Math.min(need, TaskData.MAX_NEED);
-            needs.merge(itemId, capped, (a, b) -> Math.min(a + b, TaskData.MAX_NEED));
-            if (needs.size() >= TaskData.MAX_ITEMS) {
+            out.merge(itemId, capped, (a, b) -> Math.min(a + b, TaskData.MAX_NEED));
+            if (out.size() >= TaskData.MAX_ITEMS) {
                 break;
             }
         }
-
-        if (needs.isEmpty()) {
-            reply(player, "§c没有解析到有效材料（投影材料列表是空的？先在 Litematica 里打开一次材料列表）。");
-            return;
-        }
-
-        TaskData task = STATE.ensureTask(stringOr(root, "id", ""));
-        task.required.clear();
-        task.required.putAll(needs);
-        task.name = stringOr(root, "name", "");
-        if (task.name.length() > 64) {
-            task.name = task.name.substring(0, 64);
-        }
-        task.fileName = stringOr(root, "file", "");
-        if (task.fileName.length() > 96) {
-            task.fileName = task.fileName.substring(0, 96);
-        }
-        task.editor = nameOf(player);
-        task.version++;
-        task.invalidateScan();
-        task.claims.keySet().removeIf(itemId -> !task.required.containsKey(itemId));
-
-        // 提交者自动切换到这份任务，省一次点击
-        STATE.select(nameOf(player), task.id);
-        STATE.save(server);
-        broadcastAll();
-        sendBoard(player);
-
-        String suffix = unknown.isEmpty() ? "" : "，忽略了 " + unknown.size() + " 个本服不存在的物品";
-        reply(player, String.format("§a已保存任务：§f%s§a，%d 种材料，共 %s 个%s。",
-                task.name.isBlank() ? "未命名投影" : task.name,
-                task.requiredCount(), ItemIds.count(task.requiredTotal()), suffix));
     }
 
     private static void applyRegion(String id, JsonObject root, ServerPlayer player) {
@@ -284,7 +305,7 @@ public final class StockpileServer {
                 if (element.isJsonNull()) {
                     continue;
                 }
-                if (task.setIgnored(element.getAsString(), on)) {
+                if (task.setIgnored(listOf(root), element.getAsString(), on)) {
                     changed++;
                 }
             }
@@ -340,7 +361,7 @@ public final class StockpileServer {
         }
         String itemId = stringOr(root, "item", "");
         int amount = root.has("amount") ? root.get("amount").getAsInt() : 0;
-        String error = task.setClaim(itemId, nameOf(player), amount);
+        String error = task.setClaim(listOf(root), itemId, nameOf(player), amount);
         if (error != null) {
             reply(player, "§c" + error);
             return;
@@ -380,7 +401,7 @@ public final class StockpileServer {
             }
             String itemId = pair.get(0).getAsString();
             int amount = pair.get(1).getAsInt();
-            String error = task.setClaim(itemId, nameOf(player), amount);
+            String error = task.setClaim(listOf(root), itemId, nameOf(player), amount);
             if (error != null) {
                 if (firstError == null) {
                     firstError = error;
@@ -445,6 +466,12 @@ public final class StockpileServer {
 
     private static void reply(ServerPlayer player, String text) {
         player.sendSystemMessage(Component.literal("§e[备货板] §r" + text));
+    }
+
+    /** 报文里的 list 字段：block（默认）/ fill。 */
+    private static String listOf(JsonObject root) {
+        String list = stringOr(root, "list", "");
+        return TaskData.LIST_FILL.equals(list) ? TaskData.LIST_FILL : TaskData.LIST_BLOCK;
     }
 
     private static String nameOf(ServerPlayer player) {

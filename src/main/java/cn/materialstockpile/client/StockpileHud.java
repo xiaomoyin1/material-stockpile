@@ -131,11 +131,6 @@ public final class StockpileHud implements HudElement {
         if (!board.hasBox) {
             right = "未设仓库";
             rightColor = COLOR_MUTED;
-        } else if (NetRoute.local() && !NetRoute.localContainers()) {
-            // 本地模式读不到箱子：仓库数字不会是「背包里的东西」
-            right = "读不到箱子";
-            rightColor = COLOR_MUTED;
-        } else if (!board.boxLoaded) {
             // 人跑远了区块卸载：数字还是上一轮的，别让玩家以为是新数据
             right = "仓库未加载";
             rightColor = COLOR_MUTED;
