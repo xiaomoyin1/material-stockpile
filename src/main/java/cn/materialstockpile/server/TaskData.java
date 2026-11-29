@@ -36,6 +36,8 @@ public final class TaskData {
     public String editor = "";
     public long version;
     /** 物品 id -> 玩家名 -> 认领数量。会跟着存档保存。 */
+    /** 被忽略的材料 id：不计入需求，也不显示在 HUD 上。 */
+    public final java.util.LinkedHashSet<String> ignored = new java.util.LinkedHashSet<>();
     public final LinkedHashMap<String, LinkedHashMap<String, Integer>> claims = new LinkedHashMap<>();
 
     // ---- 运行期 ----
@@ -45,13 +47,22 @@ public final class TaskData {
     public transient boolean dirty;
 
     public int requiredCount() {
-        return this.required.size();
+        int count = 0;
+        for (String itemId : this.required.keySet()) {
+            if (!this.ignored.contains(itemId)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public long requiredTotal() {
         long sum = 0;
-        for (int value : this.required.values()) {
-            sum += value;
+        for (Map.Entry<String, Integer> entry : this.required.entrySet()) {
+            if (this.ignored.contains(entry.getKey())) {
+                continue;
+            }
+            sum += entry.getValue();
         }
         return sum;
     }
@@ -59,6 +70,9 @@ public final class TaskData {
     public long missingTotal() {
         long sum = 0;
         for (Map.Entry<String, Integer> entry : this.required.entrySet()) {
+            if (this.ignored.contains(entry.getKey())) {
+                continue;
+            }
             sum += Math.max(0, entry.getValue() - this.stored.getOrDefault(entry.getKey(), 0));
         }
         return sum;
@@ -136,6 +150,22 @@ public final class TaskData {
         return null;
     }
 
+    /**
+     * 忽略 / 取消忽略某种材料。忽略的不计入需求，也不进 HUD。
+     *
+     * @return 有没有变化
+     */
+    public boolean setIgnored(String itemId, boolean ignore) {
+        if (itemId == null || itemId.isBlank() || !this.required.containsKey(itemId)) {
+            return false;
+        }
+        boolean changed = ignore ? this.ignored.add(itemId) : this.ignored.remove(itemId);
+        if (changed) {
+            this.version++;
+        }
+        return changed;
+    }
+
     /** 扫出来的数字变了就抬版本号，顺便标记要给客户端重推。 */
     public void replaceStored(Map<String, Integer> newStored) {
         if (newStored.equals(this.stored)) {
@@ -154,6 +184,7 @@ public final class TaskData {
         board.name = this.name;
         board.fileName = this.fileName;
         board.hasBox = this.hasBox;
+        board.ignored.addAll(this.ignored);
         board.boxLoaded = !this.scan.waitingForChunk;
         board.dim = this.dim;
         board.box = this.box.clone();
@@ -236,6 +267,13 @@ public final class TaskData {
         root.addProperty("name", this.name);
         root.addProperty("file", this.fileName == null ? "" : this.fileName);
         root.addProperty("editor", this.editor);
+        if (!this.ignored.isEmpty()) {
+            JsonArray ignoreArray = new JsonArray();
+            for (String itemId : this.ignored) {
+                ignoreArray.add(itemId);
+            }
+            root.add("ignore", ignoreArray);
+        }
         root.addProperty("hasBox", this.hasBox);
         root.addProperty("dim", this.dim);
         root.addProperty("version", this.version);
@@ -273,6 +311,13 @@ public final class TaskData {
         // 老存档修复：坐标是好的但 hasBox 没置上（2.16.2 之前的本地模式存过这种）
         if (!task.hasBox && task.boxVolume() > 0) {
             task.hasBox = true;
+        }
+        if (root.has("ignore") && root.get("ignore").isJsonArray()) {
+            for (JsonElement element : root.getAsJsonArray("ignore")) {
+                if (!element.isJsonNull()) {
+                    task.ignored.add(element.getAsString());
+                }
+            }
         }
         task.dim = stringOr(root, "dim", "");
         task.version = root.has("version") ? root.get("version").getAsLong() : 0L;

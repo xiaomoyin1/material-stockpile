@@ -6,6 +6,7 @@
   "material_stockpile.gui.from_file": "Task from file",
   "material_stockpile.gui.from_selection": "Selection = storage",
   "material_stockpile.gui.refresh": "Rescan now",
+  "material_stockpile.gui.ignore_selected": "Ignore selected",
   "material_stockpile.gui.delete_task": "Delete task",
   "material_stockpile.gui.configs": "Config",
   "material_stockpile.gui.hud": "HUD",

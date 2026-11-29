@@ -97,8 +97,10 @@ public final class StockpileHud implements HudElement {
         // 按需求从大到小固定顺序：收材料时行不会跳，收齐了才消失
         // 永远只列还缺的：收齐的行直接消失（和投影 HUD 一样）
         List<Board.Row> rows = board.sortedByNeed(true);
+        // 忽略的材料不进 HUD
+        rows.removeIf(row -> board.isIgnored(row.id()));
         boolean complete = board.totalMissing() == 0L && !board.isEmpty();
-        boolean noRows = board.isEmpty();
+        boolean noRows = board.visibleRows().isEmpty();
         if (complete) {
             rows = List.of();
         }

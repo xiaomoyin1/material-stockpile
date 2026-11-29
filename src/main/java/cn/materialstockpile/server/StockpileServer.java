@@ -131,6 +131,7 @@ public final class StockpileServer {
                 case ClientOps.DELETE -> applyDelete(id, player);
                 case ClientOps.CLAIM -> applyClaim(id, root, player);
                 case ClientOps.CLAIM_BATCH -> applyClaimBatch(id, root, player);
+                case ClientOps.IGNORE -> applyIgnore(id, root, player);
                 case ClientOps.REFRESH -> applyRefresh(id, player);
                 default -> {
                 }
@@ -265,6 +266,48 @@ public final class StockpileServer {
                 ItemIds.count(task.boxVolume())));
     }
 
+    /** 忽略 / 取消忽略若干材料：只影响这份任务的需求统计和 HUD 显示。 */
+    private static void applyIgnore(String id, JsonObject root, ServerPlayer player) {
+        if (!ServerConfig.canEdit(player)) {
+            reply(player, "§c你没有权限改这份任务。");
+            return;
+        }
+        TaskData task = STATE.task(id);
+        if (task == null) {
+            reply(player, "§c这份任务已经不在了。");
+            return;
+        }
+        boolean on = root.has("on") && root.get("on").getAsBoolean();
+        int changed = 0;
+        if (root.has("items") && root.get("items").isJsonArray()) {
+            for (JsonElement element : root.getAsJsonArray("items")) {
+                if (element.isJsonNull()) {
+                    continue;
+                }
+                if (task.setIgnored(element.getAsString(), on)) {
+                    changed++;
+                }
+            }
+        }
+        if (changed == 0) {
+            return;
+        }
+        STATE.save(server);
+        broadcastAll();
+        reply(player, String.format("§a已%s %d 项材料", on ? "忽略" : "取消忽略", changed));
+    }
+
+    /** 重新清点这份任务的仓库。 */
+    private static void applyRefresh(String id, ServerPlayer player) {
+        TaskData task = STATE.task(id);
+        if (task == null) {
+            reply(player, "§c这份任务已经不在了。");
+            return;
+        }
+        task.invalidateScan();
+        sendBoard(player);
+    }
+
     private static void applySelect(String id, ServerPlayer player) {
         STATE.select(nameOf(player), id);
         STATE.save(server);
@@ -356,15 +399,6 @@ public final class StockpileServer {
         }
     }
 
-    private static void applyRefresh(String id, ServerPlayer player) {
-        TaskData task = STATE.task(id);
-        if (task == null) {
-            reply(player, "§c没有这份任务。");
-            return;
-        }
-        task.invalidateScan();
-        reply(player, "§7已重新开始清点「" + (task.name.isBlank() ? "未命名投影" : task.name) + "」。");
-    }
 
     // ------------------------------------------------------------------
     // 下发

@@ -163,7 +163,7 @@ $classpath = @($minecraftJar, $litematicaJar, $malilibJar, $loaderJar) + $fabric
 
 $buildDir = Join-Path $projectRoot 'build'
 $classesDir = Join-Path $buildDir 'classes'
-$jarName = 'material_stockpile-2.24.0+mc26.2.jar'
+$jarName = 'material_stockpile-2.25.0+mc26.2.jar'
 $jarPath = Join-Path $buildDir $jarName
 
 if (Test-Path $classesDir) { Remove-Item $classesDir -Recurse -Force }

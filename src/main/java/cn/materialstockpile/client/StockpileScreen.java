@@ -123,12 +123,17 @@ public final class StockpileScreen extends GuiBase {
 
         // HUD 开关 / HUD 位置 / 只看认领 / 选区设为仓库 都已经挪进配置面板，这里不再重复摆按钮
         y += 24;
-        this.addButton(new ButtonGeneric(left, y, half, 20,
+        this.addButton(new ButtonGeneric(left, y, third, 20,
                         StringUtils.translate("material_stockpile.gui.delete_task")),
                 (button, mouseButton) -> this.applyDelete());
 
+        // 忽略所选：不计入需求，也不显示在 HUD（和投影材料列表的「忽略」一个意思）
+        this.addButton(new ButtonGeneric(left + third + gap, y, third, 20,
+                        StringUtils.translate("material_stockpile.gui.ignore_selected")),
+                (button, mouseButton) -> this.toggleIgnoreSelected());
+
         // 和 Litematica 同款的 MaLiLib 配置面板（含改键）
-        this.addButton(new ButtonGeneric(left + half + gap, y, half, 20,
+        this.addButton(new ButtonGeneric(left + (third + gap) * 2, y, third, 20,
                         StringUtils.translate("material_stockpile.gui.configs")),
                 (button, mouseButton) -> this.openConfigGui());
 
@@ -228,7 +233,7 @@ public final class StockpileScreen extends GuiBase {
             this.status = "先在右边点一种（或多种）材料";
             return;
         }
-        this.submitClaims(ClaimPlanner.planAdd(rows, this.myName(), delta), "已认领");
+        this.submitClaims(ClaimPlanner.planAdd(this.claimable(rows), this.myName(), delta), "已认领");
     }
 
     /**
@@ -242,7 +247,7 @@ public final class StockpileScreen extends GuiBase {
             this.status = "没有还缺的材料";
             return;
         }
-        this.submitClaims(ClaimPlanner.planFillMissing(rows, this.myName()), "已认领全部");
+        this.submitClaims(ClaimPlanner.planFillMissing(this.claimable(rows), this.myName()), "已认领全部");
     }
 
     /** 把所有选中材料的无人认领余额都认领掉。 */
@@ -252,7 +257,7 @@ public final class StockpileScreen extends GuiBase {
             this.status = "先在右边点一种（或多种）材料";
             return;
         }
-        this.submitClaims(ClaimPlanner.planFill(rows, this.myName()), "已认领");
+        this.submitClaims(ClaimPlanner.planFill(this.claimable(rows), this.myName()), "已认领");
     }
 
     /** 撤销我在所有选中材料上的认领。 */
@@ -262,10 +267,37 @@ public final class StockpileScreen extends GuiBase {
             this.status = "先在右边点一种（或多种）材料";
             return;
         }
-        this.submitClaims(ClaimPlanner.planRelease(rows, this.myName()), "已撤销");
+        this.submitClaims(ClaimPlanner.planRelease(this.claimable(rows), this.myName()), "已撤销");
     }
 
     /** 一键全选（缺口 > 0 的材料）/ 再点清空选择。 */
+    /** 忽略 / 取消忽略选中的材料：忽略的不计入需求，也不显示在 HUD。 */
+    private void toggleIgnoreSelected() {
+        List<Board.Row> rows = this.selectedRows();
+        if (rows.isEmpty()) {
+            this.status = "先在右边点一种（或多种）材料";
+            return;
+        }
+        Board board = BoardCache.board();
+        if (board.id == null || board.id.isBlank()) {
+            this.status = "没有选中的任务";
+            return;
+        }
+        List<String> ids = new ArrayList<>();
+        int ignored = 0;
+        for (Board.Row row : rows) {
+            ids.add(row.id());
+            if (board.isIgnored(row.id())) {
+                ignored++;
+            }
+        }
+        // 只要还有没忽略的，就整批忽略；全忽略了再点就是取消
+        boolean on = ignored < ids.size();
+        if (this.send(ClientOps.ignore(board.id, ids, on))) {
+            this.status = (on ? "已忽略 " : "已取消忽略 ") + ids.size() + " 项材料";
+        }
+    }
+
     private void toggleSelectAll() {
         List<Board.Row> rows = BoardCache.board().sortedRows(true);
         if (!this.selectedItems.isEmpty()) {
@@ -299,6 +331,18 @@ public final class StockpileScreen extends GuiBase {
         }
     }
 
+
+    /** 认领相关一律跳过「已忽略」的材料。 */
+    private List<Board.Row> claimable(List<Board.Row> rows) {
+        Board board = BoardCache.board();
+        List<Board.Row> out = new ArrayList<>();
+        for (Board.Row row : rows) {
+            if (!board.isIgnored(row.id())) {
+                out.add(row);
+            }
+        }
+        return out;
+    }
     /** 把「某项认领到多少」的批量计划发给服务端。 */
     private void submitClaims(java.util.Map<String, Integer> plan, String actionVerb) {
         if (plan.isEmpty()) {
@@ -628,10 +672,12 @@ public final class StockpileScreen extends GuiBase {
         }
 
         int rightEdge = x + width - 6;
-        String missingText = row.done() ? "✓" : "缺 " + ItemIds.count(row.missing());
+        boolean ignored = BoardCache.board().isIgnored(row.id());
+        String missingText = ignored ? "已忽略"
+                : (row.done() ? "✓" : "缺 " + ItemIds.count(row.missing()));
         int missingWidth = font.width(missingText);
         ctx.drawString(font, missingText, rightEdge - missingWidth, rowY + 4,
-                row.done() ? COLOR_GOOD : COLOR_BAD, false);
+                ignored ? COLOR_MUTED : (row.done() ? COLOR_GOOD : COLOR_BAD), false);
 
         String countText = ItemIds.count(row.got()) + "/" + ItemIds.count(row.need());
         int countWidth = font.width(countText);

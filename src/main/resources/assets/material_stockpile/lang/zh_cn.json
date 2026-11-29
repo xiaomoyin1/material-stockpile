@@ -6,6 +6,7 @@
   "material_stockpile.gui.from_file": "从文件建任务",
   "material_stockpile.gui.from_selection": "选区设为仓库",
   "material_stockpile.gui.refresh": "立即重新清点",
+  "material_stockpile.gui.ignore_selected": "忽略所选",
   "material_stockpile.gui.delete_task": "删除任务",
   "material_stockpile.gui.configs": "配置",
   "material_stockpile.gui.hud": "HUD",

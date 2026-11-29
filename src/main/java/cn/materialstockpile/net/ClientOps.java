@@ -18,6 +18,7 @@ public final class ClientOps {
     public static final String CLAIM = "claim";
     public static final String CLAIM_BATCH = "claim_batch";
     public static final String REFRESH = "refresh";
+    public static final String IGNORE = "ignore";
 
     private ClientOps() {
     }
@@ -142,6 +143,24 @@ public final class ClientOps {
         return root.toString();
     }
 
+
+    /** 忽略 / 取消忽略若干材料（一次提交多项，服务端只保存、广播一次）。 */
+    public static String ignore(String id, List<String> itemIds, boolean on) {
+        JsonObject root = new JsonObject();
+        root.addProperty("op", IGNORE);
+        root.addProperty("id", id == null ? "" : id);
+        root.addProperty("on", on);
+        JsonArray items = new JsonArray();
+        if (itemIds != null) {
+            for (String itemId : itemIds) {
+                if (itemId != null && !itemId.isBlank()) {
+                    items.add(itemId);
+                }
+            }
+        }
+        root.add("items", items);
+        return root.toString();
+    }
     /** 让服务端重新清点这份任务的仓库。 */
     public static String refresh(String id) {
         JsonObject root = new JsonObject();

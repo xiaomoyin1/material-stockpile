@@ -103,6 +103,7 @@ public final class VerifyMod {
             run("批量认领计算", VerifyMod::checkClaimPlanner);
             run("框选行区间", VerifyMod::checkRowBand);
             run("滚动条拖动", VerifyMod::checkScrollBar);
+            run("忽略材料", VerifyMod::checkIgnore);
             run("区块未加载时保留统计", VerifyMod::checkScanPause);
             run("双箱子只算一次", VerifyMod::checkChestHalves);
             run("配置面板", VerifyMod::checkConfigPanel);
@@ -150,7 +151,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.24.0", "2.24.0".equals(meta.get("version").getAsString()));
+            check("version == 2.25.0", "2.25.0".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -1072,6 +1073,52 @@ public final class VerifyMod {
     // ------------------------------------------------------------------
     // 滚动条拖动换算
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // 忽略材料：不计入需求/缺口，HUD 不显示
+    // ------------------------------------------------------------------
+
+    private static void checkIgnore() {
+        TaskData task = new TaskData();
+        task.id = "ignore-test";
+        task.required.put("minecraft:stone", 100);
+        task.required.put("minecraft:dirt", 50);
+        task.stored.put("minecraft:stone", 10);
+
+        check("初始没有忽略项", task.requiredCount() == 2);
+        check("可以忽略一项", task.setIgnored("minecraft:dirt", true));
+        check("重复忽略不会重复生效", !task.setIgnored("minecraft:dirt", true));
+        check("忽略后种类数减一", task.requiredCount() == 1);
+        check("忽略后需求总数不算它", task.requiredTotal() == 100);
+        check("忽略后缺口不算它", task.missingTotal() == 90);
+        check("忽略不在需求里的材料无效", !task.setIgnored("minecraft:gold_ingot", true));
+        check("忽略空 id 无效", !task.setIgnored("", true));
+
+        Board board = task.snapshot();
+        check("快照带上忽略标记", board.isIgnored("minecraft:dirt"));
+        check("快照缺口跳过忽略项", board.totalMissing() == 90);
+        check("快照需求跳过忽略项", board.totalNeed() == 100);
+        check("可见行列表不含忽略项", board.visibleRows().size() == 1);
+
+        TaskData back = TaskData.fromJson(task.toJson());
+        check("忽略列表能存档往返", back.ignored.contains("minecraft:dirt"));
+
+        check("可以取消忽略", task.setIgnored("minecraft:dirt", false));
+        check("取消后重新计入", task.requiredCount() == 2);
+
+        Board display = new Board();
+        display.id = "display";
+        display.rows.add(new Board.Row("minecraft:stone", 100, 0, List.of()));
+        display.rows.add(new Board.Row("minecraft:dirt", 10, 0, List.of()));
+        display.ignored.add("minecraft:stone");
+        check("界面排序把忽略的排最后",
+                "minecraft:dirt".equals(display.sortedForDisplay().get(0).id()));
+
+        String json = ClientOps.ignore("ignore-test", List.of("minecraft:stone"), true);
+        check("忽略报文带 op / on / items",
+                json.contains("\"op\":\"ignore\"") && json.contains("\"on\":true")
+                        && json.contains("minecraft:stone"));
+    }
 
     private static void checkScrollBar() {
         check("内容不够长时不动", ScrollBar.scrollForDrag(0, 50, 200, 50, 0) == 0);

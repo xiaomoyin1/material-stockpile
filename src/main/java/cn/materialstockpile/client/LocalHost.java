@@ -185,6 +185,7 @@ public final class LocalHost {
                 }
                 case ClientOps.CLAIM -> applyClaims(root, id, player, false);
                 case ClientOps.CLAIM_BATCH -> applyClaims(root, id, player, true);
+                case ClientOps.IGNORE -> applyIgnore(root, id);
                 case ClientOps.REFRESH -> {
                     TaskData task = STATE.task(id);
                     if (task != null) {
@@ -275,6 +276,28 @@ public final class LocalHost {
             box[i] = array.get(i).getAsInt();
         }
         return box;
+    }
+
+    /** 忽略 / 取消忽略若干材料（本地模式）。 */
+    private static void applyIgnore(JsonObject root, String id) {
+        TaskData task = STATE.task(id);
+        if (task == null) {
+            say("这份任务已经不在了");
+            return;
+        }
+        boolean on = root.has("on") && root.get("on").getAsBoolean();
+        int changed = 0;
+        if (root.has("items") && root.get("items").isJsonArray()) {
+            for (JsonElement element : root.getAsJsonArray("items")) {
+                if (!element.isJsonNull() && task.setIgnored(element.getAsString(), on)) {
+                    changed++;
+                }
+            }
+        }
+        if (changed > 0) {
+            save();
+            push();
+        }
     }
 
     private static void applyClaims(JsonObject root, String id, String player, boolean batch) {

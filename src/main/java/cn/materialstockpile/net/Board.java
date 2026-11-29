@@ -36,6 +36,24 @@ public final class Board {
 
     public List<Row> rows = new ArrayList<>();
 
+    /** 这份任务里被忽略的材料 id（忽略的不计入需求/缺口，HUD 里也不显示）。 */
+    public final java.util.LinkedHashSet<String> ignored = new java.util.LinkedHashSet<>();
+
+    public boolean isIgnored(String itemId) {
+        return itemId != null && this.ignored.contains(itemId);
+    }
+
+    /** 界面用：忽略的行单独排到最后。 */
+    public List<Row> visibleRows() {
+        List<Row> list = new ArrayList<>();
+        for (Row row : this.rows) {
+            if (!isIgnored(row.id())) {
+                list.add(row);
+            }
+        }
+        return list;
+    }
+
     /** 一个玩家对某种材料的认领。 */
     public record Claim(String player, int amount) {
     }
@@ -84,10 +102,13 @@ public final class Board {
         return this.rows.isEmpty();
     }
 
+    /** 忽略的材料不计入合计。 */
     public long totalNeed() {
         long sum = 0;
         for (Row row : this.rows) {
+            if (!isIgnored(row.id())) {
             sum += row.need();
+            }
         }
         return sum;
     }
@@ -95,7 +116,9 @@ public final class Board {
     public long totalMissing() {
         long sum = 0;
         for (Row row : this.rows) {
+            if (!isIgnored(row.id())) {
             sum += row.missing();
+            }
         }
         return sum;
     }
@@ -103,7 +126,9 @@ public final class Board {
     public long totalStored() {
         long sum = 0;
         for (Row row : this.rows) {
+            if (!isIgnored(row.id())) {
             sum += row.got();
+            }
         }
         return sum;
     }
@@ -160,7 +185,7 @@ public final class Board {
      */
     public List<Row> sortedForDisplay() {
         List<Row> list = new ArrayList<>(this.rows);
-        list.sort(Comparator.comparingInt((Row row) -> row.done() ? 1 : 0)
+        list.sort(Comparator.comparingInt((Row row) -> isIgnored(row.id()) ? 2 : (row.done() ? 1 : 0))
                 .thenComparing(Comparator.comparingInt(Row::need).reversed())
                 .thenComparing(Row::id));
         return list;
@@ -213,6 +238,13 @@ public final class Board {
             entry.add(claims);
             items.add(entry);
         }
+        if (!this.ignored.isEmpty()) {
+            JsonArray ignoreArray = new JsonArray();
+            for (String itemId : this.ignored) {
+                ignoreArray.add(itemId);
+            }
+            root.add("ignore", ignoreArray);
+        }
         root.add("items", items);
         return root.toString();
     }
@@ -246,6 +278,13 @@ public final class Board {
                 board.box = box;
             }
 
+            if (root.has("ignore") && root.get("ignore").isJsonArray()) {
+                for (JsonElement element : root.getAsJsonArray("ignore")) {
+                    if (!element.isJsonNull()) {
+                        board.ignored.add(element.getAsString());
+                    }
+                }
+            }
             if (root.has("items") && root.get("items").isJsonArray()) {
                 for (JsonElement element : root.getAsJsonArray("items")) {
                     if (!element.isJsonArray()) {
