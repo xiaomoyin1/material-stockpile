@@ -1,0 +1,13 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "cn.materialstockpile.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "cn.materialstockpile.mixin.StockpileQuickCraftMixinPlugin",
+  "client": [
+    "MixinQuickCraftMaterialLists"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

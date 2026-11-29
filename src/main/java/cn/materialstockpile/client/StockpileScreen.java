@@ -1,0 +1,863 @@
+package cn.materialstockpile.client;
+
+import cn.materialstockpile.net.Board;
+import cn.materialstockpile.net.ClientOps;
+import cn.materialstockpile.net.TaskList;
+import cn.materialstockpile.util.BoxMath;
+import cn.materialstockpile.util.ClaimPlanner;
+import cn.materialstockpile.util.ClaimText;
+import cn.materialstockpile.util.ItemIds;
+import cn.materialstockpile.util.RowBand;
+import cn.materialstockpile.util.ScrollBar;
+import fi.dy.masa.litematica.schematic.placement.SchematicPlacement;
+import fi.dy.masa.malilib.gui.GuiBase;
+import fi.dy.masa.malilib.gui.button.ButtonGeneric;
+import fi.dy.masa.malilib.gui.button.ButtonOnOff;
+import fi.dy.masa.malilib.render.GuiContext;
+import fi.dy.masa.malilib.render.RenderUtils;
+import fi.dy.masa.malilib.util.StringUtils;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * 备货板界面：左边是所有任务（点一下切换），右边是选中任务的材料明细和认领。
+ *
+ * <p>从 Litematica 的投影配置菜单点「备货板」进来时，会自动切到那份投影对应的任务。
+ */
+public final class StockpileScreen extends GuiBase {
+    /** 任务行有两行字（名字 + 文件名），所以高一点。 */
+    private static final int TASK_ROW_HEIGHT = 22;
+    private static final int ITEM_ROW_HEIGHT = 16;
+    private static final int TASK_PANEL_WIDTH = 140;
+    private static final int GAP = 6;
+    private static final int INFO_TOP = 100;
+    private static final int INFO_LINES = 5;
+    private static final int INFO_LINE_HEIGHT = 11;
+
+    private static final int COLOR_TEXT = 0xFFFFFFFF;
+    private static final int COLOR_MUTED = 0xFF9C9C9C;
+    private static final int COLOR_BAD = 0xFFFF7070;
+    private static final int COLOR_GOOD = 0xFF5FD75F;
+    private static final int COLOR_ACCENT = 0xFFFFD479;
+    /** 认领人名字用的暗金色，和灰色的数字区分开。 */
+    private static final int COLOR_CLAIM = 0xFFC9B458;
+    private static final int COLOR_PANEL_BG = 0x40000000;
+    private static final int COLOR_PANEL_BORDER = 0xFF3C3C3C;
+    private static final int COLOR_ROW_HOVER = 0x18FFFFFF;
+    private static final int COLOR_ROW_SELECTED = 0x40FFFFFF;
+    /** 框选时盖住的行。 */
+    private static final int COLOR_ROW_BAND = 0x30FFD479;
+
+    /** 从投影配置菜单进来时带上那份投影的任务 id / 放置对象。 */
+    private final String initialTaskId;
+    private final SchematicPlacement placement;
+
+    private int taskScroll;
+    private int itemScroll;
+    // 材料列表滚动条的几何（绘制时记下来，鼠标拖动要用）
+    private boolean scrollDragging;
+    private int scrollDragStartY;
+    private int scrollDragStartScroll;
+    private int barLeft, barRight, barTop, barHeight, trackTop, trackHeight, scrollRange;
+    /** 当前选中的材料（可多选）：点一下加入，再点一下移除。 */
+    private final java.util.LinkedHashSet<String> selectedItems = new java.util.LinkedHashSet<>();
+    private ButtonGeneric selectAllButton;
+    /** Shift+拖动框选状态。 */
+    private boolean bandSelecting;
+    private int bandStartY;
+    private int bandCurrentY;
+    private String status = "";
+
+    public StockpileScreen() {
+        this(null, null);
+    }
+
+    public StockpileScreen(String taskId, SchematicPlacement placement) {
+        this.initialTaskId = taskId;
+        this.placement = placement;
+        this.setTitle(StringUtils.translate("material_stockpile.gui.title"));
+    }
+
+    // ------------------------------------------------------------------
+    // 初始化
+    // ------------------------------------------------------------------
+
+    @Override
+    public void initGui() {
+        super.initGui();
+        // 重开界面时清掉半截的框选
+        this.bandSelecting = false;
+
+        // 从投影配置菜单进来：先把选中项切到这份投影对应的任务
+        if (this.initialTaskId != null && !this.initialTaskId.isBlank()
+                && !this.initialTaskId.equals(BoardCache.selectedId())) {
+            BoardCache.select(this.initialTaskId);
+        }
+
+        int width = this.contentWidth();
+        int left = this.contentLeft();
+        int gap = 4;
+        int third = (width - gap * 2) / 3;
+        int quarter = (width - gap * 3) / 4;
+        int fifth = (width - gap * 4) / 5;
+        int sixth = (width - gap * 5) / 6;
+        int half = (width - gap) / 2;
+        int y = 26;
+
+        this.addButton(new ButtonGeneric(left, y, third, 20,
+                        StringUtils.translate("material_stockpile.gui.from_projection")),
+                (button, mouseButton) -> this.applyTask());
+
+        // 没加载的投影也能建任务：直接从磁盘上的 .litematic 算材料
+        this.addButton(new ButtonGeneric(left + third + gap, y, third, 20,
+                        StringUtils.translate("material_stockpile.gui.from_file")),
+                (button, mouseButton) -> this.openFileBrowser());
+
+        this.addButton(new ButtonGeneric(left + (third + gap) * 2, y, third, 20,
+                        StringUtils.translate("material_stockpile.gui.refresh")),
+                (button, mouseButton) -> this.applyRefresh());
+
+        // HUD 开关 / HUD 位置 / 只看认领 / 选区设为仓库 都已经挪进配置面板，这里不再重复摆按钮
+        y += 24;
+        this.addButton(new ButtonGeneric(left, y, half, 20,
+                        StringUtils.translate("material_stockpile.gui.delete_task")),
+                (button, mouseButton) -> this.applyDelete());
+
+        // 和 Litematica 同款的 MaLiLib 配置面板（含改键）
+        this.addButton(new ButtonGeneric(left + half + gap, y, half, 20,
+                        StringUtils.translate("material_stockpile.gui.configs")),
+                (button, mouseButton) -> this.openConfigGui());
+
+        y += 24;
+        this.addButton(new ButtonGeneric(left, y, sixth, 20,
+                        StringUtils.translate("material_stockpile.gui.claim_100")),
+                (button, mouseButton) -> this.claim(100));
+
+        this.addButton(new ButtonGeneric(left + (sixth + gap), y, sixth, 20,
+                        StringUtils.translate("material_stockpile.gui.claim_1000")),
+                (button, mouseButton) -> this.claim(1000));
+
+        this.addButton(new ButtonGeneric(left + (sixth + gap) * 2, y, sixth, 20,
+                        StringUtils.translate("material_stockpile.gui.claim_all")),
+                (button, mouseButton) -> this.claimRest());
+
+        // 一键认领：不用先选，把所有还缺的材料都认到自己上限
+        this.addButton(new ButtonGeneric(left + (sixth + gap) * 3, y, sixth, 20,
+                        StringUtils.translate("material_stockpile.gui.claim_everything")),
+                (button, mouseButton) -> this.claimEverything());
+
+        this.addButton(new ButtonGeneric(left + (sixth + gap) * 4, y, sixth, 20,
+                        StringUtils.translate("material_stockpile.gui.claim_release")),
+                (button, mouseButton) -> this.releaseClaim());
+
+        this.selectAllButton = new ButtonGeneric(left + (sixth + gap) * 5, y, sixth, 20, selectAllLabel());
+        this.addButton(this.selectAllButton, (button, mouseButton) -> this.toggleSelectAll());
+    }
+
+
+    // ------------------------------------------------------------------
+    // 动作
+    // ------------------------------------------------------------------
+
+    private void applyTask() {
+        LitematicaBridge.Outcome outcome = this.placement != null
+                ? LitematicaBridge.buildTaskFor(this.placement)
+                : LitematicaBridge.buildTask();
+        if (outcome.failed()) {
+            this.status = outcome.message();
+            return;
+        }
+        if (this.send(outcome.json())) {
+            this.status = NetRoute.local()
+                    ? "已把这份投影的材料清单存到本地（本地模式）"
+                    : "已把这份投影的材料清单提交给服务端";
+        }
+    }
+
+    /** 打开配置面板（MaLiLib 的 GuiConfigsBase，和 Litematica 配置页同一个外观）。 */
+    private void openConfigGui() {
+        try {
+            GuiBase.openGui(new GuiStockpileConfigs(this));
+        } catch (Throwable t) {
+            this.status = "打开配置面板失败：" + t;
+        }
+    }
+
+    /** 打开文件浏览器：没加载进世界的 .litematic 也能直接建任务。 */
+    private void openFileBrowser() {
+        try {
+            StockpileFileBrowserScreen browser = new StockpileFileBrowserScreen();
+            browser.setParent(this);
+            GuiBase.openGui(browser);
+        } catch (Throwable t) {
+            this.status = "打开文件浏览器失败：" + t;
+        }
+    }
+
+    private void applyRefresh() {
+        String taskId = BoardCache.selectedId();
+        if (taskId == null || taskId.isBlank()) {
+            this.status = "先在左边选一份任务";
+            return;
+        }
+        if (this.send(ClientOps.refresh(taskId))) {
+            this.status = "已请求重新清点";
+        }
+    }
+
+    private void applyDelete() {
+        Board board = BoardCache.board();
+        if (board.id == null || board.id.isBlank()) {
+            this.status = "没有选中的任务";
+            return;
+        }
+        if (this.send(ClientOps.delete(board.id))) {
+            this.status = "已请求删除当前任务";
+            this.selectedItems.clear();
+        }
+    }
+
+    /** 一次认领**所有选中材料**各 +delta；超出各自上限的部分自动截断。 */
+    private void claim(int delta) {
+        List<Board.Row> rows = this.selectedRows();
+        if (rows.isEmpty()) {
+            this.status = "先在右边点一种（或多种）材料";
+            return;
+        }
+        this.submitClaims(ClaimPlanner.planAdd(rows, this.myName(), delta), "已认领");
+    }
+
+    /**
+     * 一键认领全部材料：不用先选，把所有**还缺**的材料都认领到自己的上限。
+     *
+     * <p>只认领还缺的（仓库里已经收齐的不再占额度），一次最多 ${ClaimPlanner.MAX_BATCH} 项。
+     */
+    private void claimEverything() {
+        List<Board.Row> rows = BoardCache.board().sortedRows(true);
+        if (rows.isEmpty()) {
+            this.status = "没有还缺的材料";
+            return;
+        }
+        this.submitClaims(ClaimPlanner.planFillMissing(rows, this.myName()), "已认领全部");
+    }
+
+    /** 把所有选中材料的无人认领余额都认领掉。 */
+    private void claimRest() {
+        List<Board.Row> rows = this.selectedRows();
+        if (rows.isEmpty()) {
+            this.status = "先在右边点一种（或多种）材料";
+            return;
+        }
+        this.submitClaims(ClaimPlanner.planFill(rows, this.myName()), "已认领");
+    }
+
+    /** 撤销我在所有选中材料上的认领。 */
+    private void releaseClaim() {
+        List<Board.Row> rows = this.selectedRows();
+        if (rows.isEmpty()) {
+            this.status = "先在右边点一种（或多种）材料";
+            return;
+        }
+        this.submitClaims(ClaimPlanner.planRelease(rows, this.myName()), "已撤销");
+    }
+
+    /** 一键全选（缺口 > 0 的材料）/ 再点清空选择。 */
+    private void toggleSelectAll() {
+        List<Board.Row> rows = BoardCache.board().sortedRows(true);
+        if (!this.selectedItems.isEmpty()) {
+            this.selectedItems.clear();
+            this.status = "已清空选择";
+        } else if (rows.isEmpty()) {
+            this.status = "没有还缺的材料";
+        } else {
+            int count = 0;
+            for (Board.Row row : rows) {
+                if (count >= ClaimPlanner.MAX_BATCH) {
+                    break;
+                }
+                this.selectedItems.add(row.id());
+                count++;
+            }
+            this.status = "已选中 " + count + " 项材料";
+        }
+        this.refreshSelectAllLabel();
+    }
+
+    private String selectAllLabel() {
+        return StringUtils.translate(this.selectedItems.isEmpty()
+                ? "material_stockpile.gui.select_all"
+                : "material_stockpile.gui.clear_selection");
+    }
+
+    private void refreshSelectAllLabel() {
+        if (this.selectAllButton != null) {
+            this.selectAllButton.setDisplayString(selectAllLabel());
+        }
+    }
+
+    /** 把「某项认领到多少」的批量计划发给服务端。 */
+    private void submitClaims(java.util.Map<String, Integer> plan, String actionVerb) {
+        if (plan.isEmpty()) {
+            this.status = "没有可变化的认领（可能已经到上限了）";
+            return;
+        }
+        Board board = BoardCache.board();
+        if (board.id == null || board.id.isBlank()) {
+            this.status = "没有选中的任务";
+            return;
+        }
+        if (!this.send(ClientOps.claimBatch(board.id, plan))) {
+            return;
+        }
+        this.status = actionVerb + " " + plan.size() + " 项材料"
+                + (plan.size() >= ClaimPlanner.MAX_BATCH ? "（一次最多 " + ClaimPlanner.MAX_BATCH + " 项）" : "");
+    }
+
+    /** 本地模式的标记：能读箱子 / 读不到箱子（背包不算库存）。 */
+    private static String localBadge() {
+        if (!NetRoute.local()) {
+            return "";
+        }
+        return NetRoute.localContainers() ? "　[本地模式]" : "　[本地模式·读不到箱子]";
+    }
+
+    private boolean send(String json) {
+        if (!NetRoute.send(json)) {
+            this.status = "没连上服务器，也进不了本地模式";
+            return false;
+        }
+        return true;
+    }
+
+    /** 当前选中的材料（按看板里的顺序，跳过已经不存在的）。 */
+    private List<Board.Row> selectedRows() {
+        List<Board.Row> selected = new ArrayList<>();
+        if (this.selectedItems.isEmpty()) {
+            return selected;
+        }
+        for (Board.Row row : BoardCache.board().rows) {
+            if (this.selectedItems.contains(row.id())) {
+                selected.add(row);
+            }
+        }
+        return selected;
+    }
+
+    private Board.Row singleSelectedRow() {
+        List<Board.Row> rows = this.selectedRows();
+        return rows.size() == 1 ? rows.get(0) : null;
+    }
+
+    private String myName() {
+        return this.mc.player == null ? "" : this.mc.player.getName().getString();
+    }
+
+    /** 物品堆叠上限，算「还差几盒」用。 */
+    private int maxStackSize(String itemId) {
+        Item item = ItemIds.item(itemId);
+        if (item == null) {
+            return 64;
+        }
+        try {
+            return Math.max(1, new ItemStack(item).getMaxStackSize());
+        } catch (Throwable t) {
+            return 64;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 布局
+    // ------------------------------------------------------------------
+
+    private int contentWidth() {
+        return Math.min(470, this.getScreenWidth() - 16);
+    }
+
+    private int contentLeft() {
+        return Math.max(6, (this.getScreenWidth() - this.contentWidth()) / 2);
+    }
+
+    private int panelTop() {
+        return INFO_TOP + INFO_LINES * INFO_LINE_HEIGHT + 6;
+    }
+
+    private int panelBottom() {
+        return this.getScreenHeight() - 10;
+    }
+
+    private int itemPanelLeft() {
+        return this.contentLeft() + TASK_PANEL_WIDTH + GAP;
+    }
+
+    private int itemPanelWidth() {
+        return this.contentWidth() - TASK_PANEL_WIDTH - GAP;
+    }
+
+    // ------------------------------------------------------------------
+    // 渲染
+    // ------------------------------------------------------------------
+
+    @Override
+    protected void drawContents(GuiContext ctx, int mouseX, int mouseY, float partialTicks) {
+        Font font = this.mc.font;
+        Board board = BoardCache.board();
+        TaskList tasks = BoardCache.tasks();
+        int left = this.contentLeft();
+        int width = this.contentWidth();
+
+        this.drawInfo(ctx, font, left, board, tasks);
+
+        int top = this.panelTop();
+        int bottom = this.panelBottom();
+        if (bottom - top < 40) {
+            return;
+        }
+        this.drawTaskPanel(ctx, font, left, top, TASK_PANEL_WIDTH, bottom - top, mouseX, mouseY);
+        this.drawItemPanel(ctx, font, this.itemPanelLeft(), top, this.itemPanelWidth(), bottom - top,
+                board, mouseX, mouseY);
+    }
+
+    private void drawInfo(GuiContext ctx, Font font, int left, Board board, TaskList tasks) {
+        int y = INFO_TOP;
+        String mine = this.myName();
+
+        String name = board.name == null || board.name.isBlank() ? "（未选中任务）" : board.name;
+        String file = board.fileName == null || board.fileName.isBlank() ? "" : "　文件：" + board.fileName;
+        String editor = board.editor == null || board.editor.isBlank() ? "" : "　最近修改：" + board.editor;
+        this.line(ctx, font, left, y, "任务：" + name + file + editor + "　（共 " + tasks.tasks.size() + " 份）",
+                board.name == null || board.name.isBlank() ? COLOR_MUTED : COLOR_TEXT);
+        y += INFO_LINE_HEIGHT;
+
+        String box = board.hasBox
+                ? shortDim(board.dim) + String.format("  %d,%d,%d ~ %d,%d,%d",
+                board.box[0], board.box[1], board.box[2], board.box[3], board.box[4], board.box[5])
+                : "（未框选：用 Litematica 选区框住箱子，按 " + Keybinds.displayRegionKey() + " 直接设为仓库）";
+        if (board.hasBox && !board.boxLoaded) {
+            box += "　（区块未加载，数字是上次的）";
+        }
+        this.line(ctx, font, left, y, "仓库：" + box, board.hasBox ? COLOR_TEXT : COLOR_MUTED);
+        y += INFO_LINE_HEIGHT;
+
+        String progress = String.format("进度：%s　已存 %s / 需要 %s　还缺 %s%s",
+                ItemIds.formatPercent(board.progress()),
+                ItemIds.count(board.totalStored()),
+                ItemIds.count(board.totalNeed()),
+                ItemIds.count(board.totalMissing()),
+                board.isEmpty() ? "" : (board.scanPercent < 100 ? "　（清点中 " + board.scanPercent + "%）" : ""));
+        this.line(ctx, font, left, y, progress, board.totalMissing() == 0 ? COLOR_GOOD : COLOR_TEXT);
+        y += INFO_LINE_HEIGHT;
+
+        String claimLine;
+        List<Board.Row> selectedRows = this.selectedRows();
+        if (selectedRows.isEmpty()) {
+            claimLine = "认领：在右边点材料（可多选），下面的按钮会对所有选中项生效";
+        } else if (selectedRows.size() == 1) {
+            Board.Row selected = selectedRows.get(0);
+            String names = selected.claims().isEmpty()
+                    ? "还没人认领"
+                    : ClaimText.inline(selected.claims(), 6);
+            claimLine = String.format("认领：%s　%s　共 %s　无人认领 %s",
+                    ItemIds.displayName(selected.id()),
+                    names,
+                    ItemIds.count(selected.claimTotal()),
+                    ItemIds.count(selected.unclaimedMissing()));
+        } else {
+            StringBuilder names = new StringBuilder();
+            int listed = 0;
+            for (Board.Row row : selectedRows) {
+                if (listed >= 4) {
+                    names.append(" 等");
+                    break;
+                }
+                if (listed > 0) {
+                    names.append("、");
+                }
+                names.append(ItemIds.displayName(row.id()));
+                listed++;
+            }
+            claimLine = String.format("认领：已选 %d 项（%s）　按钮会作用到全部选中项",
+                    selectedRows.size(), names);
+        }
+        this.line(ctx, font, left, y, claimLine, selectedRows.isEmpty() ? COLOR_MUTED : COLOR_ACCENT);
+        y += INFO_LINE_HEIGHT;
+
+        int age = BoardCache.ageSeconds();
+        String state = "状态：" + (age < 0 ? "还没收到数据" : age + " 秒前更新") + localBadge();
+        if (!this.status.isBlank()) {
+            state += "　" + this.status;
+        }
+        this.line(ctx, font, left, y, state, COLOR_MUTED);
+    }
+
+    private void drawTaskPanel(GuiContext ctx, Font font, int x, int y, int width, int height,
+                               int mouseX, int mouseY) {
+        ctx.fill(x, y, x + width, y + height, COLOR_PANEL_BG);
+        ctx.outline(x, y, width, height, COLOR_PANEL_BORDER);
+
+        List<TaskList.Summary> tasks = BoardCache.tasks().tasks;
+        if (tasks.isEmpty()) {
+            this.line(ctx, font, x + 5, y + 6, "还没有任务", COLOR_MUTED);
+            return;
+        }
+
+        int area = height - 4;
+        int contentHeight = tasks.size() * TASK_ROW_HEIGHT;
+        this.taskScroll = Math.max(0, Math.min(this.taskScroll, Math.max(0, contentHeight - area)));
+
+        String selectedId = BoardCache.selectedId();
+        ctx.enableScissor(x + 1, y + 1, x + width - 1, y + height - 1);
+        int rowY = y + 2 - this.taskScroll;
+        for (TaskList.Summary task : tasks) {
+            if (rowY + TASK_ROW_HEIGHT >= y && rowY <= y + height) {
+                boolean selected = task.id() != null && task.id().equals(selectedId);
+                if (selected) {
+                    ctx.fill(x + 1, rowY, x + width - 1, rowY + TASK_ROW_HEIGHT, COLOR_ROW_SELECTED);
+                } else if (mouseX >= x && mouseX <= x + width
+                        && mouseY >= rowY && mouseY < rowY + TASK_ROW_HEIGHT) {
+                    ctx.fill(x + 1, rowY, x + width - 1, rowY + TASK_ROW_HEIGHT, COLOR_ROW_HOVER);
+                }
+                String label = task.name() == null || task.name().isBlank() ? "未命名" : task.name();
+                String pct = ItemIds.formatPercent(task.progress());
+                int pctWidth = font.width(pct);
+                ctx.drawString(font, font.plainSubstrByWidth(label, width - 12 - pctWidth),
+                        x + 5, rowY + 2, selected ? COLOR_TEXT : COLOR_MUTED, false);
+                ctx.drawString(font, pct, x + width - 4 - pctWidth, rowY + 2,
+                        task.missing() <= 0L ? COLOR_GOOD : COLOR_MUTED, false);
+                String taskFile = task.fileName();
+                if (taskFile != null && !taskFile.isBlank()) {
+                    ctx.drawString(font, font.plainSubstrByWidth(taskFile, width - 10),
+                            x + 5, rowY + 12, COLOR_CLAIM, false);
+                }
+            }
+            rowY += TASK_ROW_HEIGHT;
+        }
+        ctx.disableScissor();
+    }
+
+    private void drawItemPanel(GuiContext ctx, Font font, int x, int y, int width, int height,
+                               Board board, int mouseX, int mouseY) {
+        ctx.fill(x, y, x + width, y + height, COLOR_PANEL_BG);
+        ctx.outline(x, y, width, height, COLOR_PANEL_BORDER);
+
+        List<Board.Row> rows = board.sortedForDisplay();
+        if (rows.isEmpty()) {
+            this.line(ctx, font, x + 5, y + 6,
+                    board.name == null || board.name.isBlank()
+                            ? "左边选一份任务，或点「用当前投影建任务」"
+                            : "这份任务还没有材料清单",
+                    COLOR_MUTED);
+            return;
+        }
+
+        int area = height - 4;
+        int contentHeight = rows.size() * ITEM_ROW_HEIGHT;
+        this.itemScroll = Math.max(0, Math.min(this.itemScroll, Math.max(0, contentHeight - area)));
+
+        String mine = this.myName();
+        Board.Row hovered = null;
+        // 正在框选时，先把「会被框到」的行标出来
+        int[] bandRange = this.bandSelecting
+                ? RowBand.range(this.bandStartY, this.bandCurrentY, y, this.itemScroll,
+                ITEM_ROW_HEIGHT, rows.size())
+                : new int[]{-1, -1};
+        ctx.enableScissor(x + 1, y + 1, x + width - 1, y + height - 1);
+        int rowY = y + 2 - this.itemScroll;
+        int rowIndex = 0;
+        for (Board.Row row : rows) {
+            if (rowY + ITEM_ROW_HEIGHT >= y && rowY <= y + height) {
+                boolean selected = this.selectedItems.contains(row.id());
+                boolean inBand = RowBand.covers(bandRange, rowIndex);
+                boolean hovering = mouseX >= x && mouseX <= x + width
+                        && mouseY >= rowY && mouseY < rowY + ITEM_ROW_HEIGHT;
+                if (selected) {
+                    ctx.fill(x + 1, rowY, x + width - 1, rowY + ITEM_ROW_HEIGHT, COLOR_ROW_SELECTED);
+                } else if (inBand) {
+                    ctx.fill(x + 1, rowY, x + width - 1, rowY + ITEM_ROW_HEIGHT, COLOR_ROW_BAND);
+                } else if (hovering) {
+                    ctx.fill(x + 1, rowY, x + width - 1, rowY + ITEM_ROW_HEIGHT, COLOR_ROW_HOVER);
+                }
+                if (hovering) {
+                    hovered = row;
+                }
+                this.drawItemRow(ctx, font, x, rowY, width, row, mine);
+            }
+            rowY += ITEM_ROW_HEIGHT;
+            rowIndex++;
+        }
+        ctx.disableScissor();
+
+        // 橡皮筋本体
+        if (this.bandSelecting) {
+            int bandTop = Math.max(y + 1, Math.min(this.bandStartY, this.bandCurrentY));
+            int bandBottom = Math.min(y + height - 1, Math.max(this.bandStartY, this.bandCurrentY));
+            if (bandBottom > bandTop) {
+                ctx.fill(x + 1, bandTop, x + width - 1, bandBottom, 0x30FFD479);
+                ctx.outline(x + 1, bandTop, width - 2, bandBottom - bandTop, COLOR_ACCENT);
+            }
+        }
+
+        if (hovered != null) {
+            this.drawItemTooltip(ctx, mouseX, mouseY, hovered);
+        }
+
+        if (contentHeight > area) {
+            int barHeight = Math.max(12, area * area / contentHeight);
+            int barY = y + (int) ((long) (area - barHeight) * this.itemScroll
+                    / Math.max(1, contentHeight - area));
+            this.barLeft = x + width - 6;
+            this.barRight = x + width - 1;
+            this.barTop = barY;
+            this.barHeight = barHeight;
+            this.trackTop = y + 1;
+            this.trackHeight = area - 1;
+            this.scrollRange = Math.max(0, contentHeight - area);
+            ctx.fill(this.barLeft, this.barTop, this.barRight, this.barTop + this.barHeight, 0xFFAAAAAA);
+        } else {
+            this.barHeight = 0;
+        }
+    }
+
+    private void drawItemRow(GuiContext ctx, Font font, int x, int rowY, int width, Board.Row row, String mine) {
+        Item item = ItemIds.item(row.id());
+        if (item != null) {
+            ctx.renderItem(new ItemStack(item), x + 3, rowY);
+        }
+
+        int rightEdge = x + width - 6;
+        String missingText = row.done() ? "✓" : "缺 " + ItemIds.count(row.missing());
+        int missingWidth = font.width(missingText);
+        ctx.drawString(font, missingText, rightEdge - missingWidth, rowY + 4,
+                row.done() ? COLOR_GOOD : COLOR_BAD, false);
+
+        String countText = ItemIds.count(row.got()) + "/" + ItemIds.count(row.need());
+        int countWidth = font.width(countText);
+        int countX = rightEdge - missingWidth - 10 - countWidth;
+        ctx.drawString(font, countText, countX, rowY + 4, COLOR_MUTED, false);
+
+        // 名字 + 认领人名字（我认领过的行前面打星）
+        int nameStart = x + 16;
+        int area = countX - 8 - nameStart;
+        if (area <= 30) {
+            return;
+        }
+        String prefix = row.claimBy(mine) > 0 ? "★ " : (row.claimTotal() > 0 ? "☆ " : "");
+        String nameText = prefix + ItemIds.displayName(row.id());
+
+        String claimers = ClaimText.inline(row.claims(), 3);
+        int claimersWidth = claimers.isEmpty()
+                ? 0
+                : Math.min(font.width(claimers), (int) (area * 0.6));
+        int nameWidth = Math.max(24, area - (claimersWidth > 0 ? claimersWidth + 6 : 0));
+
+        ctx.drawString(font, font.plainSubstrByWidth(nameText, nameWidth), nameStart, rowY + 4,
+                row.done() ? COLOR_GOOD : COLOR_TEXT, false);
+        if (claimersWidth > 0) {
+            ctx.drawString(font, font.plainSubstrByWidth(claimers, claimersWidth),
+                    nameStart + nameWidth + 6, rowY + 4, COLOR_CLAIM, false);
+        }
+    }
+
+    /** 悬停显示完整认领明细（列表里放不下的名字在这儿能看全）。 */
+    private void drawItemTooltip(GuiContext ctx, int mouseX, int mouseY, Board.Row row) {
+        List<String> lines = new ArrayList<>();
+        lines.add(ItemIds.displayName(row.id()));
+        lines.add(String.format("需求 %s　已存 %s　还缺 %s",
+                ItemIds.count(row.need()), ItemIds.count(row.got()), ItemIds.count(row.missing())));
+        int stackSize = this.maxStackSize(row.id());
+        lines.add("还差 " + BoxMath.format(row.missing(), stackSize)
+                + "（一盒 27 格 × 堆叠 " + stackSize + "）");
+        if (row.claims().isEmpty()) {
+            lines.add("还没人认领");
+        } else {
+            lines.add("认领明细：");
+            lines.addAll(ClaimText.lines(row.claims()));
+            lines.add("认领合计 " + ClaimText.count(row.claimTotal())
+                    + "　无人认领 " + ClaimText.count(row.unclaimedMissing()));
+        }
+        RenderUtils.drawHoverText(ctx, mouseX, mouseY, lines);
+    }
+
+    private void line(GuiContext ctx, Font font, int x, int y, String text, int color) {
+        ctx.drawString(font, text, x, y, color, false);
+    }
+
+    private static String shortDim(String dim) {
+        if (dim == null || dim.isBlank()) {
+            return "?";
+        }
+        int colon = dim.indexOf(':');
+        return colon >= 0 ? dim.substring(colon + 1) : dim;
+    }
+
+    // ------------------------------------------------------------------
+    // 输入
+    // ------------------------------------------------------------------
+
+    @Override
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (super.mouseClicked(event, doubleClick)) {
+            return true;
+        }
+        if (event.button() != 0) {
+            return false;
+        }
+        int mx = (int) event.x();
+        int my = (int) event.y();
+        int top = this.panelTop();
+        int bottom = this.panelBottom();
+        if (my < top || my > bottom) {
+            return false;
+        }
+
+        int left = this.contentLeft();
+        if (mx >= left && mx <= left + TASK_PANEL_WIDTH) {
+            this.clickTask(my - top);
+            return true;
+        }
+        // 先看是不是点在滚动条上：点住就能拖
+        if (this.barHeight > 0 && mx >= this.barLeft - 3 && mx <= this.barRight + 2
+                && my >= this.trackTop && my <= this.trackTop + this.trackHeight) {
+            this.scrollDragging = true;
+            this.scrollDragStartY = my;
+            this.scrollDragStartScroll = this.itemScroll;
+            return true;
+        }
+        int itemX = this.itemPanelLeft();
+        if (mx >= itemX && mx <= itemX + this.itemPanelWidth()) {
+            // Shift + 拖动 = 橡皮筋框选（在 mouseReleased 里落地）
+            if (GuiBase.isShiftDown()) {
+                this.bandSelecting = true;
+                this.bandStartY = my;
+                this.bandCurrentY = my;
+                this.status = "拖动框选材料…";
+                return true;
+            }
+            this.clickItem(my - top);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+        if (this.scrollDragging) {
+            this.itemScroll = ScrollBar.scrollForDrag(this.scrollDragStartScroll,
+                    (int) event.y() - this.scrollDragStartY, this.trackHeight,
+                    this.barHeight, this.scrollRange);
+            return true;
+        }
+        if (this.bandSelecting) {
+            this.bandCurrentY = (int) event.y();
+            return true;
+        }
+        return super.mouseDragged(event, dragX, dragY);
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent event) {
+        if (this.scrollDragging) {
+            this.scrollDragging = false;
+            return true;
+        }
+        if (this.bandSelecting) {
+            this.bandSelecting = false;
+            this.applyBandSelection();
+            return true;
+        }
+        return super.mouseReleased(event);
+    }
+
+    /** 框选落地：把拖拽盖住的行都加进选择（已经在里面的不重复加）。 */
+    private void applyBandSelection() {
+        List<Board.Row> rows = BoardCache.board().sortedForDisplay();
+        int[] range = RowBand.range(this.bandStartY, this.bandCurrentY, this.panelTop(),
+                this.itemScroll, ITEM_ROW_HEIGHT, rows.size());
+        if (range[0] < 0) {
+            this.status = "框选没有盖到材料";
+            return;
+        }
+        int added = 0;
+        for (int i = range[0]; i <= range[1]; i++) {
+            String id = rows.get(i).id();
+            if (this.selectedItems.contains(id)) {
+                continue;
+            }
+            if (this.selectedItems.size() >= ClaimPlanner.MAX_BATCH) {
+                this.status = "一次最多选 " + ClaimPlanner.MAX_BATCH + " 项";
+                break;
+            }
+            this.selectedItems.add(id);
+            added++;
+        }
+        this.refreshSelectAllLabel();
+        if (added > 0) {
+            this.status = "框选加入 " + added + " 项材料（共选 " + this.selectedItems.size() + " 项）";
+        } else {
+            this.status = "框选范围内都已经选中了（共 " + this.selectedItems.size() + " 项）";
+        }
+    }
+
+    private void clickTask(int relativeY) {
+        int index = (relativeY - 2 + this.taskScroll) / TASK_ROW_HEIGHT;
+        List<TaskList.Summary> tasks = BoardCache.tasks().tasks;
+        if (index < 0 || index >= tasks.size()) {
+            return;
+        }
+        TaskList.Summary summary = tasks.get(index);
+        if (summary.id() != null && !summary.id().equals(BoardCache.selectedId())) {
+            BoardCache.select(summary.id());
+            this.selectedItems.clear();
+            this.itemScroll = 0;
+            this.status = "已切换到「" + (summary.name().isBlank() ? "未命名" : summary.name()) + "」";
+        }
+    }
+
+    private void clickItem(int relativeY) {
+        List<Board.Row> rows = BoardCache.board().sortedForDisplay();
+        int index = (relativeY - 2 + this.itemScroll) / ITEM_ROW_HEIGHT;
+        if (index < 0 || index >= rows.size()) {
+            return;
+        }
+        Board.Row row = rows.get(index);
+        // 点一下加入选择，再点一下移出——多选就是这么来的
+        if (!this.selectedItems.remove(row.id())) {
+            if (this.selectedItems.size() >= ClaimPlanner.MAX_BATCH) {
+                this.status = "一次最多选 " + ClaimPlanner.MAX_BATCH + " 项";
+                return;
+            }
+            this.selectedItems.add(row.id());
+        }
+        this.refreshSelectAllLabel();
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (scrollY == 0.0D) {
+            return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+        }
+        int top = this.panelTop();
+        int bottom = this.panelBottom();
+        if (mouseY < top || mouseY > bottom) {
+            return false;
+        }
+        int left = this.contentLeft();
+        if (mouseX >= left && mouseX <= left + TASK_PANEL_WIDTH) {
+            this.taskScroll = Math.max(0, this.taskScroll - (int) Math.round(scrollY * TASK_ROW_HEIGHT * 2));
+        } else if (mouseX >= this.itemPanelLeft()
+                && mouseX <= this.itemPanelLeft() + this.itemPanelWidth()) {
+            this.itemScroll = Math.max(0, this.itemScroll - (int) Math.round(scrollY * ITEM_ROW_HEIGHT * 2));
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+}

@@ -1,0 +1,427 @@
+package cn.materialstockpile.server;
+
+import cn.materialstockpile.MaterialStockpile;
+import cn.materialstockpile.net.ClientOps;
+import cn.materialstockpile.net.Payloads;
+import cn.materialstockpile.util.ItemIds;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+
+/**
+ * 服务端主逻辑：收报文、改状态、广播。
+ *
+ * <p>数据模型是「多份任务」：一份投影一个任务，各自有材料和仓库。
+ * 每个玩家自己选一份跟进（{@link StockpileState#playerSelection}），
+ * 详情只推给他选的那份，任务目录广播给所有人。
+ */
+public final class StockpileServer {
+    private static final StockpileState STATE = new StockpileState();
+    /** 扫描结果变化的重推节流。 */
+    private static final long BROADCAST_THROTTLE_MILLIS = 500L;
+    /** 一次批量认领最多处理多少项（报文限制 + 防炸服）。 */
+    private static final int MAX_CLAIM_BATCH = 64;
+
+    private static MinecraftServer server;
+    private static MinecraftServer currentServer;
+    private static long lastBroadcastMillis;
+    private static int ticks;
+
+    private StockpileServer() {
+    }
+
+    public static void init() {
+        ServerPlayNetworking.registerGlobalReceiver(Payloads.C2S,
+                (message, context) -> context.server().execute(() -> handle(message.json(), context.player())));
+
+        ServerPlayConnectionEvents.JOIN.register(
+                (handler, sender, srv) -> srv.execute(() -> {
+                    sendCatalogue(handler.player);
+                    sendBoard(handler.player);
+                }));
+
+        ServerTickEvents.END_SERVER_TICK.register(StockpileServer::tick);
+        ServerLifecycleEvents.SERVER_STOPPING.register(StockpileServer::onStopping);
+    }
+
+    public static StockpileState state() {
+        return STATE;
+    }
+
+    // ------------------------------------------------------------------
+    // tick
+    // ------------------------------------------------------------------
+
+    private static void tick(MinecraftServer srv) {
+        // 单机切世界 / 换服务器实例时，静态状态不能跟着串到下一个存档去
+        if (currentServer != srv) {
+            currentServer = srv;
+            server = srv;
+            STATE.reset();
+            STATE.load(srv);
+            ServerConfig.reload();
+            lastBroadcastMillis = 0L;
+        }
+        server = srv;
+
+        if ((++ticks % 40) == 0) {
+            ServerConfig.maybeReload();
+        }
+
+        StockpileScanner.tick(srv, STATE);
+
+        boolean dirty = false;
+        for (TaskData task : STATE.tasks.values()) {
+            if (task.dirty) {
+                task.dirty = false;
+                dirty = true;
+            }
+        }
+        if (dirty && System.currentTimeMillis() - lastBroadcastMillis >= BROADCAST_THROTTLE_MILLIS) {
+            broadcastAll();
+        }
+    }
+
+    private static void onStopping(MinecraftServer srv) {
+        if (STATE.isLoaded()) {
+            STATE.save(srv);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 报文处理
+    // ------------------------------------------------------------------
+
+    private static void handle(String json, ServerPlayer player) {
+        if (player == null) {
+            return;
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(json);
+            if (!parsed.isJsonObject()) {
+                return;
+            }
+            JsonObject root = parsed.getAsJsonObject();
+            String op = stringOr(root, "op", "");
+            String id = stringOr(root, "id", "");
+
+            switch (op) {
+                case ClientOps.HELLO -> {
+                    sendCatalogue(player);
+                    sendBoard(player);
+                }
+                case ClientOps.TASK -> applyTask(root, player);
+                case ClientOps.REGION -> applyRegion(id, root, player);
+                case ClientOps.SELECT -> applySelect(id, player);
+                case ClientOps.DELETE -> applyDelete(id, player);
+                case ClientOps.CLAIM -> applyClaim(id, root, player);
+                case ClientOps.CLAIM_BATCH -> applyClaimBatch(id, root, player);
+                case ClientOps.REFRESH -> applyRefresh(id, player);
+                default -> {
+                }
+            }
+        } catch (Throwable t) {
+            MaterialStockpile.LOGGER.warn("[备货板] 处理 {} 的请求失败", nameOf(player), t);
+        }
+    }
+
+    private static void applyTask(JsonObject root, ServerPlayer player) {
+        if (!ServerConfig.canEdit(player)) {
+            reply(player, "§c你没有权限改备货任务（服务端 config/material_stockpile-server.json）。");
+            return;
+        }
+        if (!root.has("items") || !root.get("items").isJsonArray()) {
+            reply(player, "§c提交的任务里没有材料列表。");
+            return;
+        }
+
+        Map<String, Integer> needs = new HashMap<>();
+        Set<String> unknown = new LinkedHashSet<>();
+        for (JsonElement element : root.getAsJsonArray("items")) {
+            if (!element.isJsonArray()) {
+                continue;
+            }
+            JsonArray entry = element.getAsJsonArray();
+            if (entry.size() < 2) {
+                continue;
+            }
+            String itemId = entry.get(0).getAsString();
+            int need;
+            try {
+                need = entry.get(1).getAsInt();
+            } catch (Throwable t) {
+                continue;
+            }
+            if (need <= 0) {
+                continue;
+            }
+            if (ItemIds.item(itemId) == null) {
+                unknown.add(itemId);
+                continue;
+            }
+            int capped = Math.min(need, TaskData.MAX_NEED);
+            needs.merge(itemId, capped, (a, b) -> Math.min(a + b, TaskData.MAX_NEED));
+            if (needs.size() >= TaskData.MAX_ITEMS) {
+                break;
+            }
+        }
+
+        if (needs.isEmpty()) {
+            reply(player, "§c没有解析到有效材料（投影材料列表是空的？先在 Litematica 里打开一次材料列表）。");
+            return;
+        }
+
+        TaskData task = STATE.ensureTask(stringOr(root, "id", ""));
+        task.required.clear();
+        task.required.putAll(needs);
+        task.name = stringOr(root, "name", "");
+        if (task.name.length() > 64) {
+            task.name = task.name.substring(0, 64);
+        }
+        task.fileName = stringOr(root, "file", "");
+        if (task.fileName.length() > 96) {
+            task.fileName = task.fileName.substring(0, 96);
+        }
+        task.editor = nameOf(player);
+        task.version++;
+        task.invalidateScan();
+        task.claims.keySet().removeIf(itemId -> !task.required.containsKey(itemId));
+
+        // 提交者自动切换到这份任务，省一次点击
+        STATE.select(nameOf(player), task.id);
+        STATE.save(server);
+        broadcastAll();
+        sendBoard(player);
+
+        String suffix = unknown.isEmpty() ? "" : "，忽略了 " + unknown.size() + " 个本服不存在的物品";
+        reply(player, String.format("§a已保存任务：§f%s§a，%d 种材料，共 %s 个%s。",
+                task.name.isBlank() ? "未命名投影" : task.name,
+                task.requiredCount(), ItemIds.count(task.requiredTotal()), suffix));
+    }
+
+    private static void applyRegion(String id, JsonObject root, ServerPlayer player) {
+        if (!ServerConfig.canEdit(player)) {
+            reply(player, "§c你没有权限改仓库区域。");
+            return;
+        }
+        TaskData task = STATE.task(id);
+        if (task == null) {
+            reply(player, "§c这份投影还没有备货任务，先点「用当前投影建任务」。");
+            return;
+        }
+
+        String dim = stringOr(root, "dim", "");
+        ServerLevel level = StockpileScanner.resolveLevel(server, dim);
+        if (level == null) {
+            reply(player, "§c不认识的维度：" + dim);
+            return;
+        }
+        if (!root.has("box") || !root.get("box").isJsonArray()) {
+            reply(player, "§c缺少框选坐标。");
+            return;
+        }
+        JsonArray boxArray = root.getAsJsonArray("box");
+        if (boxArray.size() < 6) {
+            reply(player, "§c框选坐标不完整。");
+            return;
+        }
+        int[] box = new int[6];
+        for (int i = 0; i < 6; i++) {
+            box[i] = boxArray.get(i).getAsInt();
+        }
+
+        if (!task.applyRegion(dim, box, StockpileScanner.MAX_VOLUME)) {
+            long volume = task.boxVolume();
+            if (volume <= 0) {
+                reply(player, "§c选区块大小为 0，请重新框。");
+            } else {
+                reply(player, String.format("§c选区太大（%s 格，上限 %s）。只框放材料的箱子就行。",
+                        ItemIds.count(volume), ItemIds.count(StockpileScanner.MAX_VOLUME)));
+            }
+            return;
+        }
+        task.editor = nameOf(player);
+        STATE.save(server);
+        broadcastAll();
+
+        reply(player, String.format("§a「%s」的仓库已设为 §f%d ~ %d, %d ~ %d, %d ~ %d§a（%s 格），开始清点…",
+                task.name.isBlank() ? "未命名投影" : task.name,
+                task.box[0], task.box[3], task.box[1], task.box[4], task.box[2], task.box[5],
+                ItemIds.count(task.boxVolume())));
+    }
+
+    private static void applySelect(String id, ServerPlayer player) {
+        STATE.select(nameOf(player), id);
+        STATE.save(server);
+        sendBoard(player);
+    }
+
+    private static void applyDelete(String id, ServerPlayer player) {
+        if (!ServerConfig.canEdit(player)) {
+            reply(player, "§c你没有权限删除任务。");
+            return;
+        }
+        TaskData task = STATE.task(id);
+        if (task == null) {
+            reply(player, "§c没有这份任务。");
+            return;
+        }
+        String name = task.name.isBlank() ? "未命名投影" : task.name;
+        STATE.removeTask(id);
+        STATE.save(server);
+        broadcastAll();
+        sendBoard(player);
+        reply(player, "§7已删除任务「" + name + "」。");
+    }
+
+    private static void applyClaim(String id, JsonObject root, ServerPlayer player) {
+        TaskData task = STATE.task(id);
+        if (task == null) {
+            reply(player, "§c没有这份任务。");
+            return;
+        }
+        String itemId = stringOr(root, "item", "");
+        int amount = root.has("amount") ? root.get("amount").getAsInt() : 0;
+        String error = task.setClaim(itemId, nameOf(player), amount);
+        if (error != null) {
+            reply(player, "§c" + error);
+            return;
+        }
+        STATE.save(server);
+        broadcastAll();
+        // 成功不刷聊天栏：界面上数字会立刻变
+    }
+
+    /**
+     * 一次认领多种材料：逐项套用，最后只落盘一次、广播一次。
+     *
+     * <p>某一项失败（比如超额）不影响其它项，但会把第一条错误回给玩家。
+     */
+    private static void applyClaimBatch(String id, JsonObject root, ServerPlayer player) {
+        TaskData task = STATE.task(id);
+        if (task == null) {
+            reply(player, "§c没有这份任务。");
+            return;
+        }
+        if (!root.has("items") || !root.get("items").isJsonArray()) {
+            return;
+        }
+
+        int applied = 0;
+        String firstError = null;
+        for (JsonElement element : root.getAsJsonArray("items")) {
+            if (applied >= MAX_CLAIM_BATCH) {
+                break;
+            }
+            if (!element.isJsonArray()) {
+                continue;
+            }
+            JsonArray pair = element.getAsJsonArray();
+            if (pair.size() < 2) {
+                continue;
+            }
+            String itemId = pair.get(0).getAsString();
+            int amount = pair.get(1).getAsInt();
+            String error = task.setClaim(itemId, nameOf(player), amount);
+            if (error != null) {
+                if (firstError == null) {
+                    firstError = error;
+                }
+                continue;
+            }
+            applied++;
+        }
+
+        if (applied > 0) {
+            STATE.save(server);
+            broadcastAll();
+        }
+        if (firstError != null) {
+            reply(player, "§c" + firstError + (applied > 0 ? "（其余 " + applied + " 项已提交）" : ""));
+        }
+    }
+
+    private static void applyRefresh(String id, ServerPlayer player) {
+        TaskData task = STATE.task(id);
+        if (task == null) {
+            reply(player, "§c没有这份任务。");
+            return;
+        }
+        task.invalidateScan();
+        reply(player, "§7已重新开始清点「" + (task.name.isBlank() ? "未命名投影" : task.name) + "」。");
+    }
+
+    // ------------------------------------------------------------------
+    // 下发
+    // ------------------------------------------------------------------
+
+    private static void sendCatalogue(ServerPlayer player) {
+        if (player == null || server == null) {
+            return;
+        }
+        send(player, STATE.catalogue().toJson());
+    }
+
+    private static void sendBoard(ServerPlayer player) {
+        if (player == null || server == null) {
+            return;
+        }
+        TaskData selected = STATE.selectedTask(nameOf(player));
+        if (selected == null) {
+            // 没有任务时也要告诉客户端「清空」当前的板子
+            send(player, "{\"kind\":\"board\"}");
+            return;
+        }
+        send(player, selected.snapshot().toJson());
+    }
+
+    /** 任务目录广播给所有人，详情只发给各自选中的那份。 */
+    private static void broadcastAll() {
+        if (server == null) {
+            return;
+        }
+        lastBroadcastMillis = System.currentTimeMillis();
+        String catalogue = STATE.catalogue().toJson();
+        List<ServerPlayer> players = new ArrayList<>(server.getPlayerList().getPlayers());
+        for (ServerPlayer player : players) {
+            send(player, catalogue);
+            TaskData selected = STATE.selectedTask(nameOf(player));
+            send(player, selected == null ? "{\"kind\":\"board\"}" : selected.snapshot().toJson());
+        }
+    }
+
+    private static void send(ServerPlayer player, String json) {
+        Payloads.sendToPlayer(player, new Payloads.BoardMessage(json));
+    }
+
+    private static void reply(ServerPlayer player, String text) {
+        player.sendSystemMessage(Component.literal("§e[备货板] §r" + text));
+    }
+
+    private static String nameOf(ServerPlayer player) {
+        return player == null ? "" : player.getName().getString();
+    }
+
+    private static String stringOr(JsonObject root, String key, String fallback) {
+        try {
+            return root.has(key) ? root.get(key).getAsString() : fallback;
+        } catch (Throwable t) {
+            return fallback;
+        }
+    }
+}

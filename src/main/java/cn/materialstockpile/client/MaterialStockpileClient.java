@@ -1,0 +1,86 @@
+package cn.materialstockpile.client;
+
+import cn.materialstockpile.MaterialStockpile;
+import cn.materialstockpile.net.ClientOps;
+import cn.materialstockpile.net.Payloads;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.client.Minecraft;
+
+/**
+ * 客户端入口。
+ *
+ * <p>只做四件事：读配置、挂报文接收、挂 HUD、挂快捷键。
+ * 真正的数据都在服务端算好推下来，这里没有任何「以我为准」的逻辑。
+ */
+public final class MaterialStockpileClient implements ClientModInitializer {
+    /** 每 200 tick（10 秒）补发一次 hello，防止漏推后一直显示旧数据。 */
+    private static final int RESYNC_INTERVAL_TICKS = 200;
+
+    private static int ticks;
+    private static boolean wasInWorld;
+
+    @Override
+    public void onInitializeClient() {
+        ClientConfig.load();
+        // 配置面板与键位对象都从这份 JSON 灌值，顺序不能反
+        try {
+            StockpileConfigs.loadFrom(ClientConfig.get());
+        } catch (Throwable t) {
+            MaterialStockpile.LOGGER.warn("[备货板] 载入配置面板失败（键位用默认值）", t);
+        }
+        Payloads.registerClientReceiver();
+
+        if (ModPresence.hud()) {
+            StockpileHud.register();
+        } else {
+            MaterialStockpile.LOGGER.warn("[备货板] 缺少 fabric-rendering-v1 或 MaLiLib，HUD 不可用");
+        }
+
+        if (ModPresence.litematica()) {
+            GuiStockpileConfigs.register();
+            Keybinds.init();
+            MaterialStockpile.LOGGER.info("[备货板] 客户端已加载，快捷键 {}", Keybinds.displayKey());
+        } else {
+            MaterialStockpile.LOGGER.warn("[备货板] 没检测到 Litematica/MaLiLib，"
+                    + "投影取材料和界面都不可用（HUD 仍会显示服务端推来的数据）");
+        }
+
+        ClientTickEvents.END_CLIENT_TICK.register(MaterialStockpileClient::tick);
+    }
+
+    private static void tick(Minecraft minecraft) {
+        ticks++;
+
+        if ((ticks % 40) == 0) {
+            ClientConfig.maybeReload();
+        }
+
+        boolean inWorld = minecraft.player != null && minecraft.level != null;
+        if (!inWorld) {
+            if (wasInWorld) {
+                wasInWorld = false;
+                LocalHost.onDisconnect();
+                BoardCache.clear();
+            }
+            return;
+        }
+
+        if (!wasInWorld) {
+            wasInWorld = true;
+            hello();
+            return;
+        }
+
+        LocalHost.onTick(minecraft);
+
+        if ((ticks % RESYNC_INTERVAL_TICKS) == 0) {
+            hello();
+        }
+    }
+
+    private static void hello() {
+        // 服务端装了就走网络，没装就走本地模式（NetRoute 自己判断）
+        NetRoute.send(ClientOps.hello());
+    }
+}

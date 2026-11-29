@@ -1,0 +1,342 @@
+package cn.materialstockpile.client;
+
+import cn.materialstockpile.MaterialStockpile;
+import cn.materialstockpile.net.Board;
+import cn.materialstockpile.util.BoxMath;
+import cn.materialstockpile.util.ClaimText;
+import cn.materialstockpile.util.ItemIds;
+import fi.dy.masa.malilib.render.GuiContext;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * 屏幕左上角的常驻 HUD：一个总进度条 + 缺得最多的几种材料。
+ *
+ * <p>数据全部来自服务端推送（{@link BoardCache}），所以组里每个人看到的数字是同一份。
+ * 走 Fabric 的 HudElement 钩子注册，不和别的模组抢 HUD 位置。
+ */
+public final class StockpileHud implements HudElement {
+    private static final Identifier HUD_ID = Identifier.parse("material_stockpile:hud");
+
+    private static final int COLOR_BG = 0xC0101010;
+    private static final int COLOR_BORDER = 0xFF3C3C3C;
+    private static final int COLOR_TEXT = 0xFFFFFFFF;
+    private static final int COLOR_MUTED = 0xFF9C9C9C;
+    /** 数量用金色，和投影的材料列表一致。 */
+    private static final int COLOR_COUNT = 0xFFFFD24A;
+    private static final int COLOR_BAD = 0xFFFF7070;
+    private static final int COLOR_GOOD = 0xFF5FD75F;
+    private static final int COLOR_BAR_BG = 0xFF2A2A2A;
+    private static final int COLOR_BAR_FG = 0xFF4A90E2;
+    /** 认领人名字用的暗金色。 */
+    private static final int COLOR_CLAIM = 0xFFC9B458;
+    /** HUD 里认领人名字最多占多宽，防止人多时把 HUD 撑得太宽。 */
+
+    private final Map<String, ItemStack> stackCache = new HashMap<>();
+    /** 物品 id -> 堆叠上限，算盒数用。 */
+    private final Map<String, Integer> stackSizes = new HashMap<>();
+
+    public static void register() {
+        try {
+            if (!FabricLoader.getInstance().isModLoaded("fabric-rendering-v1")) {
+                MaterialStockpile.LOGGER.warn("[备货板] 没有 fabric-rendering-v1，HUD 不可用（界面仍可打开）");
+                return;
+            }
+            // GuiContext 来自 MaLiLib，缺少它时整个 HUD 渲染类都不可用
+            if (!FabricLoader.getInstance().isModLoaded("malilib")) {
+                MaterialStockpile.LOGGER.warn("[备货板] 没有 MaLiLib，HUD 不可用（界面仍可打开）");
+                return;
+            }
+            HudElementRegistry.addLast(HUD_ID, new StockpileHud());
+        } catch (Throwable t) {
+            MaterialStockpile.LOGGER.warn("[备货板] 注册 HUD 失败", t);
+        }
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.player == null || minecraft.level == null) {
+            return;
+        }
+        if (minecraft.gui != null && minecraft.gui.hud != null && minecraft.gui.hud.isHidden()) {
+            return;
+        }
+        ClientConfig config = ClientConfig.get();
+        if (!config.hudEnabled) {
+            return;
+        }
+        Board board = BoardCache.board();
+        if (board == null || board.isEmpty()) {
+            return;
+        }
+        try {
+            this.render(minecraft, config, board, graphics);
+        } catch (Throwable t) {
+            // HUD 崩一下不该拖垮游戏
+            MaterialStockpile.LOGGER.warn("[备货板] HUD 渲染失败", t);
+        }
+    }
+
+    private void render(Minecraft minecraft, ClientConfig config, Board board, GuiGraphicsExtractor graphics) {
+        GuiContext ctx = GuiContext.fromGuiGraphics(graphics);
+        Font font = minecraft.font;
+        String me = minecraft.player == null ? "" : minecraft.player.getName().getString();
+
+        // 按需求从大到小固定顺序：收材料时行不会跳，收齐了才消失
+        // 永远只列还缺的：收齐的行直接消失（和投影 HUD 一样）
+        List<Board.Row> rows = board.sortedByNeed(true);
+        boolean complete = board.totalMissing() == 0L && !board.isEmpty();
+        boolean noRows = board.isEmpty();
+        if (complete) {
+            rows = List.of();
+        }
+        // 只看自己认领的：过滤后如果一条都没有，下面会给一句提示
+        boolean claimFilterEmpty = false;
+        if (config.hudOnlyMyClaims && !complete) {
+            rows = HudOrder.claimsOnly(rows, me);
+            claimFilterEmpty = rows.isEmpty();
+        }
+        // 自己认领的材料排前面，剩下按缺口大小
+        if (config.hudClaimsFirst) {
+            rows = HudOrder.claimsFirst(rows, me);
+        }
+        int shown = Math.min(rows.size(), Math.max(1, config.hudRows));
+
+        // 标题固定成「材料列表」，不显示投影名/文件名（和投影的材料列表 HUD 一致，也省地方）
+        String title = "材料列表";
+        // 「我认领 N 项」：只看认领时它就是行数，否则用来提示被截断了多少
+        String claimerSuffix = "";
+        if (!rows.isEmpty() && (config.hudClaimsFirst || config.hudOnlyMyClaims)) {
+            int kinds = HudOrder.claimedKinds(rows, me);
+            if (kinds > 0) {
+                claimerSuffix = "（我认领 " + kinds + " 项）";
+            }
+        }
+        String right;
+        int rightColor;
+        if (!board.hasBox) {
+            right = "未设仓库";
+            rightColor = COLOR_MUTED;
+        } else if (NetRoute.local() && !NetRoute.localContainers()) {
+            // 本地模式读不到箱子：仓库数字不会是「背包里的东西」
+            right = "读不到箱子";
+            rightColor = COLOR_MUTED;
+        } else if (!board.boxLoaded) {
+            // 人跑远了区块卸载：数字还是上一轮的，别让玩家以为是新数据
+            right = "仓库未加载";
+            rightColor = COLOR_MUTED;
+        } else if (board.scanPercent < 100) {
+            right = "清点 " + board.scanPercent + "%";
+            rightColor = COLOR_MUTED;
+        } else if (complete) {
+            right = "已齐";
+            rightColor = COLOR_GOOD;
+        } else if (config.hudOnlyMyClaims) {
+            // 只显示自己的时候，右上角也只报自己这部分的缺口，免得和行对不上
+            right = this.countsInBoxes(config)
+                    ? "我 缺 " + this.claimBoxes(rows) + " 盒"
+                    : "我 缺 " + ItemIds.count(this.claimMissing(rows));
+            rightColor = COLOR_BAD;
+        } else {
+            // 默认按潜影盒算总缺口，配置成 items 就回到个数
+            right = this.countsInBoxes(config)
+                    ? "缺 " + this.totalBoxes(board) + " 盒"
+                    : "缺 " + ItemIds.count(board.totalMissing());
+            rightColor = COLOR_BAD;
+        }
+
+        int pad = 4;
+        int iconWidth = config.hudShowIcons ? 12 : 0;
+        // 物品图标是 16×16，行高必须跟着走，否则图标会压到下一行
+        int rowHeight = config.hudShowIcons ? 16 : 11;
+        // 宽度按「需求」算：收集过程中数字变短，面板也不会跟着缩
+        int contentWidth = Math.max(font.width(title) + 4 + font.width(claimerSuffix) + 8
+                + font.width(this.rightWidthText(config, board)), 110);
+
+        for (int i = 0; i < Math.min(rows.size(), Math.max(1, config.hudRows)); i++) {
+            Board.Row row = rows.get(i);
+            String name = this.rowLabel(row, me);
+            contentWidth = Math.max(contentWidth,
+                    iconWidth + font.width(name) + 10 + font.width(this.missingTextWidest(config, row)));
+        }
+
+        int width = contentWidth + pad * 2;
+        int headerHeight = 12 + (config.hudShowBar ? 6 : 0);
+        // 认领过滤后为空时也要留一行写提示
+        int bodyHeight = complete || claimFilterEmpty || noRows ? rowHeight : shown * rowHeight;
+        int height = headerHeight + bodyHeight + pad;
+
+        float scale = (float) Math.max(0.5, config.hudScale);
+        // 画布尺寸要除回去，因为下面会把整体按 scale 放大/缩小
+        int canvasWidth = (int) (graphics.guiWidth() / scale);
+        int canvasHeight = (int) (graphics.guiHeight() / scale);
+        int[] pos = HudAnchor.compute(config.hudAnchor, canvasWidth, canvasHeight, width, height,
+                config.hudMarginX, config.hudMarginY);
+
+        ctx.pose().pushMatrix();
+        if (scale != 1.0F) {
+            ctx.pose().scale(scale, scale);
+        }
+
+        int x = pos[0];
+        int y = pos[1];
+        ctx.fill(x, y, x + width, y + height, COLOR_BG);
+        ctx.outline(x, y, width, height, COLOR_BORDER);
+
+        ctx.drawString(font, title, x + pad, y + 3, COLOR_TEXT, false);
+        int cursorX = x + pad + font.width(title) + 4;
+        if (!claimerSuffix.isEmpty()) {
+            ctx.drawString(font, claimerSuffix, cursorX, y + 3, COLOR_CLAIM, false);
+        }
+        ctx.drawString(font, right, x + width - pad - font.width(right), y + 3, rightColor, false);
+
+        if (config.hudShowBar) {
+            int barX = x + pad;
+            int barY = y + 13;
+            int barWidth = width - pad * 2;
+            double progress = board.progress();
+            ctx.fill(barX, barY, barX + barWidth, barY + 3, COLOR_BAR_BG);
+            int filled = (int) Math.round(barWidth * progress);
+            if (filled > 0) {
+                ctx.fill(barX, barY, barX + Math.min(filled, barWidth), barY + 3,
+                        complete ? COLOR_GOOD : COLOR_BAR_FG);
+            }
+        }
+
+        int rowY = y + headerHeight;
+        if (complete) {
+            ctx.drawString(font, "材料齐了，可以开工", x + pad, rowY + 4, COLOR_GOOD, false);
+        } else if (claimFilterEmpty) {
+            // 只看自己认领的，但一项都没认领：给一句人话，而不是空框
+            ctx.drawString(font, "还没认领材料（按 " + Keybinds.displayKey() + " 打开板子认领）",
+                    x + pad, rowY + 4, COLOR_MUTED, false);
+        } else {
+            int textOffset = (rowHeight - 8) / 2;
+            for (int i = 0; i < shown; i++) {
+                Board.Row row = rows.get(i);
+                if (config.hudShowIcons) {
+                    ItemStack stack = this.stack(row.id());
+                    if (!stack.isEmpty()) {
+                        ctx.renderItem(stack, x + pad, rowY);
+                    }
+                }
+                String name = this.rowLabel(row, me);
+                String missing = this.missingText(config, row);
+                ctx.drawString(font, name, x + pad + iconWidth, rowY + textOffset, COLOR_TEXT, false);
+
+                int missingX = x + width - pad - font.width(missing);
+                ctx.drawString(font, missing, missingX, rowY + textOffset, COLOR_COUNT, false);
+                rowY += rowHeight;
+            }
+        }
+
+        ctx.pose().popMatrix();
+    }
+
+    /** 我认领过的材料前面打颗星，一眼看出哪些是自己负责的。 */
+    private String rowLabel(Board.Row row, String me) {
+        String name = ItemIds.displayName(row.id());
+        return row.claimBy(me) > 0 ? "★ " + name : name;
+    }
+
+    /** 是否按潜影盒显示缺口（默认是；配置成 items 就显示个数）。 */
+    private boolean countsInBoxes(ClientConfig config) {
+        return !"items".equalsIgnoreCase(config.hudCountMode);
+    }
+
+    /** 一行里「还差多少」的文字：满盒 + 组 + 个，或者纯个数。 */
+    private String missingText(ClientConfig config, Board.Row row) {
+        if (!this.countsInBoxes(config)) {
+            return ItemIds.count(row.missing());
+        }
+        return BoxMath.compact(row.missing(), this.maxStackSize(row.id()));
+    }
+
+    /** 算「最宽」的缺口文字（按需求算），给面板宽度用：收集过程中宽度不变。 */
+    private String missingTextWidest(ClientConfig config, Board.Row row) {
+        if (!this.countsInBoxes(config)) {
+            return ItemIds.count(row.need());
+        }
+        return BoxMath.compact(row.need(), this.maxStackSize(row.id()));
+    }
+
+    /** 右上角那个总缺口的最宽形态（按需求算），同样只用于宽度。 */
+    private String rightWidthText(ClientConfig config, Board board) {
+        long value;
+        if (this.countsInBoxes(config)) {
+            value = 0;
+            for (Board.Row row : board.rows) {
+                value += BoxMath.boxesFor(Math.max(0, row.need()), this.maxStackSize(row.id()));
+            }
+        } else {
+            value = board.totalNeed();
+        }
+        String prefix = config.hudOnlyMyClaims ? "我 缺 " : "缺 ";
+        return prefix + value + (this.countsInBoxes(config) ? " 盒" : "");
+    }
+
+    /** 整块板子一共要多少盒（每个物品各自按自己的堆叠上限向上取整再相加）。 */
+    private long totalBoxes(Board board) {
+        long sum = 0;
+        for (Board.Row row : board.rows) {
+            if (row.missing() > 0) {
+                sum += BoxMath.boxesFor(row.missing(), this.maxStackSize(row.id()));
+            }
+        }
+        return sum;
+    }
+
+    /** 只看自己认领时，右上角报的缺口（盒）。 */
+    private long claimBoxes(List<Board.Row> rows) {
+        long sum = 0;
+        for (Board.Row row : rows) {
+            if (row.missing() > 0) {
+                sum += BoxMath.boxesFor(row.missing(), this.maxStackSize(row.id()));
+            }
+        }
+        return sum;
+    }
+
+    /** 只看自己认领时，右上角报的缺口（个）。 */
+    private long claimMissing(List<Board.Row> rows) {
+        long sum = 0;
+        for (Board.Row row : rows) {
+            sum += Math.max(0, row.missing());
+        }
+        return sum;
+    }
+
+    /** 物品的堆叠上限，按 id 缓存（石头 64 / 末影珍珠 16 / 工具 1）。 */
+    private int maxStackSize(String itemId) {
+        return this.stackSizes.computeIfAbsent(itemId, key -> {
+            Item item = ItemIds.item(key);
+            if (item == null) {
+                return 64;
+            }
+            try {
+                return Math.max(1, new ItemStack(item).getMaxStackSize());
+            } catch (Throwable t) {
+                return 64;
+            }
+        });
+    }
+
+    private ItemStack stack(String id) {
+        return this.stackCache.computeIfAbsent(id, key -> {
+            Item item = ItemIds.item(key);
+            return item == null ? ItemStack.EMPTY : new ItemStack(item);
+        });
+    }
+}

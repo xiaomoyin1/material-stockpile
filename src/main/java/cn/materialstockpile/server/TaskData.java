@@ -1,0 +1,364 @@
+package cn.materialstockpile.server;
+
+import cn.materialstockpile.net.Board;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 一份「备货任务」：对应一个投影，有自己的材料清单、仓库区域、清点结果和认领。
+ *
+ * <p>多个任务可以同时存在（和共享原理图一样，一份投影一个任务），
+ * 玩家各自选一份来跟进和认领。
+ */
+public final class TaskData {
+    /** 一条任务最多多少种材料。512 × 约 60 字符 ≈ 30 KB，接近报文上限。 */
+    public static final int MAX_ITEMS = 512;
+    /** 单项需求上限。 */
+    public static final int MAX_NEED = 100_000_000;
+    /** 认领上限也受需求约束，这里只是兜底。 */
+    public static final int MAX_CLAIM = 100_000_000;
+
+    /** 任务 id：用投影放置的 hashId（UUID 字符串），同一份投影永远映射到同一个任务。 */
+    public String id = "";
+    public String name = "";
+    /** 来源投影文件名（{@code 主塔.litematic}）。老存档没有这个字段，读出来就是空。 */
+    public String fileName = "";
+    public final LinkedHashMap<String, Integer> required = new LinkedHashMap<>();
+    public boolean hasBox;
+    public String dim = "";
+    public int[] box = {0, 0, 0, 0, 0, 0};
+    public String editor = "";
+    public long version;
+    /** 物品 id -> 玩家名 -> 认领数量。会跟着存档保存。 */
+    public final LinkedHashMap<String, LinkedHashMap<String, Integer>> claims = new LinkedHashMap<>();
+
+    // ---- 运行期 ----
+    public final transient Map<String, Integer> stored = new HashMap<>();
+    public final transient TaskScan scan = new TaskScan();
+    public transient long lastScanMillis;
+    public transient boolean dirty;
+
+    public int requiredCount() {
+        return this.required.size();
+    }
+
+    public long requiredTotal() {
+        long sum = 0;
+        for (int value : this.required.values()) {
+            sum += value;
+        }
+        return sum;
+    }
+
+    public long missingTotal() {
+        long sum = 0;
+        for (Map.Entry<String, Integer> entry : this.required.entrySet()) {
+            sum += Math.max(0, entry.getValue() - this.stored.getOrDefault(entry.getKey(), 0));
+        }
+        return sum;
+    }
+
+    public long storedTotal() {
+        long sum = 0;
+        for (String id : this.required.keySet()) {
+            sum += Math.max(0, this.stored.getOrDefault(id, 0));
+        }
+        return sum;
+    }
+
+    public double progress() {
+        long need = this.requiredTotal();
+        if (need <= 0) {
+            return 1.0;
+        }
+        return Math.max(0.0, Math.min(1.0, (double) (need - this.missingTotal()) / (double) need));
+    }
+
+    /** 某个物品总共被认领了多少。 */
+    public int claimedTotal(String itemId) {
+        LinkedHashMap<String, Integer> byPlayer = this.claims.get(itemId);
+        if (byPlayer == null) {
+            return 0;
+        }
+        int sum = 0;
+        for (int value : byPlayer.values()) {
+            sum += value;
+        }
+        return sum;
+    }
+
+    public int claimedBy(String itemId, String playerName) {
+        LinkedHashMap<String, Integer> byPlayer = this.claims.get(itemId);
+        if (byPlayer == null || playerName == null) {
+            return 0;
+        }
+        return byPlayer.getOrDefault(playerName, 0);
+    }
+
+    /**
+     * 设置某人对某材料的认领数量（绝对值，0 = 撤销）。
+     *
+     * @return 出错信息；成功返回 null
+     */
+    public String setClaim(String itemId, String playerName, int amount) {
+        Integer need = this.required.get(itemId);
+        if (need == null) {
+            return "任务里没有这种材料";
+        }
+        if (playerName == null || playerName.isBlank()) {
+            return "拿不到玩家名";
+        }
+        int wanted = Math.max(0, Math.min(amount, MAX_CLAIM));
+        int others = this.claimedTotal(itemId) - this.claimedBy(itemId, playerName);
+        if ((long) others + wanted > need) {
+            return String.format("认领超了：这项需求 %d，别人已认领 %d，你最多再认领 %d",
+                    need, others, Math.max(0, need - others));
+        }
+
+        if (wanted == 0) {
+            LinkedHashMap<String, Integer> byPlayer = this.claims.get(itemId);
+            if (byPlayer != null) {
+                byPlayer.remove(playerName);
+                if (byPlayer.isEmpty()) {
+                    this.claims.remove(itemId);
+                }
+            }
+        } else {
+            this.claims.computeIfAbsent(itemId, key -> new LinkedHashMap<>()).put(playerName, wanted);
+        }
+        this.version++;
+        return null;
+    }
+
+    /** 扫出来的数字变了就抬版本号，顺便标记要给客户端重推。 */
+    public void replaceStored(Map<String, Integer> newStored) {
+        if (newStored.equals(this.stored)) {
+            return;
+        }
+        this.stored.clear();
+        this.stored.putAll(newStored);
+        this.version++;
+        this.dirty = true;
+    }
+
+    /** 生成给客户端的详情。 */
+    public Board snapshot() {
+        Board board = new Board();
+        board.id = this.id;
+        board.name = this.name;
+        board.fileName = this.fileName;
+        board.hasBox = this.hasBox;
+        board.boxLoaded = !this.scan.waitingForChunk;
+        board.dim = this.dim;
+        board.box = this.box.clone();
+        board.editor = this.editor;
+        board.scanPercent = StockpileScanner.percent(this);
+        for (Map.Entry<String, Integer> entry : this.required.entrySet()) {
+            String itemId = entry.getKey();
+            List<Board.Claim> claims = new ArrayList<>();
+            LinkedHashMap<String, Integer> byPlayer = this.claims.get(itemId);
+            if (byPlayer != null) {
+                for (Map.Entry<String, Integer> claim : byPlayer.entrySet()) {
+                    claims.add(new Board.Claim(claim.getKey(), claim.getValue()));
+                }
+            }
+            board.rows.add(new Board.Row(itemId, entry.getValue(),
+                    Math.max(0, this.stored.getOrDefault(itemId, 0)), claims));
+        }
+        return board;
+    }
+
+    public void setBox(int[] raw) {
+        if (raw == null || raw.length < 6) {
+            return;
+        }
+        int[] normalized = new int[6];
+        for (int axis = 0; axis < 3; axis++) {
+            int a = raw[axis];
+            int b = raw[axis + 3];
+            normalized[axis] = Math.min(a, b);
+            normalized[axis + 3] = Math.max(a, b);
+        }
+        this.box = normalized;
+    }
+
+    /**
+     * 设置仓库区域并校验（服务端和客户端本地模式共用一份，别再各写一套）。
+     *
+     * @return 成功返回 true；框选为 0 格或超过上限时返回 false（此时 hasBox 保持原样）
+     */
+    public boolean applyRegion(String dim, int[] raw, long maxVolume) {
+        if (raw == null || raw.length < 6) {
+            return false;
+        }
+        setBox(raw);
+        long volume = boxVolume();
+        if (volume <= 0 || volume > maxVolume) {
+            return false;
+        }
+        this.dim = dim == null ? "" : dim;
+        this.hasBox = true;
+        this.version++;
+        invalidateScan();
+        return true;
+    }
+
+    public long boxVolume() {
+        long dx = (long) this.box[3] - this.box[0] + 1;
+        long dy = (long) this.box[4] - this.box[1] + 1;
+        long dz = (long) this.box[5] - this.box[2] + 1;
+        if (dx <= 0 || dy <= 0 || dz <= 0) {
+            return 0;
+        }
+        return dx * dy * dz;
+    }
+
+    /** 任务内容变了：清点结果和进度作废。 */
+    public void invalidateScan() {
+        this.stored.clear();
+        this.lastScanMillis = 0L;
+        this.scan.reset();
+    }
+
+    // ------------------------------------------------------------------
+    // JSON
+    // ------------------------------------------------------------------
+
+    public JsonObject toJson() {
+        JsonObject root = new JsonObject();
+        root.addProperty("id", this.id);
+        root.addProperty("name", this.name);
+        root.addProperty("file", this.fileName == null ? "" : this.fileName);
+        root.addProperty("editor", this.editor);
+        root.addProperty("hasBox", this.hasBox);
+        root.addProperty("dim", this.dim);
+        root.addProperty("version", this.version);
+
+        JsonArray boxArray = new JsonArray();
+        for (int value : this.box) {
+            boxArray.add(value);
+        }
+        root.add("box", boxArray);
+
+        JsonObject items = new JsonObject();
+        for (Map.Entry<String, Integer> entry : this.required.entrySet()) {
+            items.addProperty(entry.getKey(), entry.getValue());
+        }
+        root.add("required", items);
+
+        JsonObject claimsJson = new JsonObject();
+        for (Map.Entry<String, LinkedHashMap<String, Integer>> entry : this.claims.entrySet()) {
+            JsonObject byPlayer = new JsonObject();
+            for (Map.Entry<String, Integer> claim : entry.getValue().entrySet()) {
+                byPlayer.addProperty(claim.getKey(), claim.getValue());
+            }
+            claimsJson.add(entry.getKey(), byPlayer);
+        }
+        root.add("claims", claimsJson);
+        return root;
+    }
+
+    public static TaskData fromJson(JsonObject root) {        TaskData task = new TaskData();
+        task.id = stringOr(root, "id", "");
+        task.name = stringOr(root, "name", "");
+        task.fileName = stringOr(root, "file", "");
+        task.editor = stringOr(root, "editor", "");
+        task.hasBox = root.has("hasBox") && root.get("hasBox").getAsBoolean();
+        // 老存档修复：坐标是好的但 hasBox 没置上（2.16.2 之前的本地模式存过这种）
+        if (!task.hasBox && task.boxVolume() > 0) {
+            task.hasBox = true;
+        }
+        task.dim = stringOr(root, "dim", "");
+        task.version = root.has("version") ? root.get("version").getAsLong() : 0L;
+
+        if (root.has("box") && root.get("box").isJsonArray()) {
+            JsonArray boxArray = root.getAsJsonArray("box");
+            int[] box = new int[6];
+            for (int i = 0; i < 6 && i < boxArray.size(); i++) {
+                box[i] = boxArray.get(i).getAsInt();
+            }
+            task.box = box;
+        }
+
+        if (root.has("required") && root.get("required").isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject("required").entrySet()) {
+                int need = entry.getValue().getAsInt();
+                if (need > 0 && task.required.size() < MAX_ITEMS) {
+                    task.required.put(entry.getKey(), Math.min(need, MAX_NEED));
+                }
+            }
+        }
+
+        if (root.has("claims") && root.get("claims").isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject("claims").entrySet()) {
+                if (!entry.getValue().isJsonObject() || !task.required.containsKey(entry.getKey())) {
+                    continue;
+                }
+                LinkedHashMap<String, Integer> byPlayer = new LinkedHashMap<>();
+                for (Map.Entry<String, JsonElement> claim : entry.getValue().getAsJsonObject().entrySet()) {
+                    int amount = claim.getValue().getAsInt();
+                    if (amount > 0) {
+                        byPlayer.put(claim.getKey(), Math.min(amount, MAX_CLAIM));
+                    }
+                }
+                if (!byPlayer.isEmpty()) {
+                    task.claims.put(entry.getKey(), byPlayer);
+                }
+            }
+        }
+
+        return task;
+    }
+
+    /** 从一段 JSON 字符串解析（离线校验和将来可能的导入用）。 */
+    public static TaskData fromJson(String json) {
+        if (json == null || json.isBlank()) {
+            return new TaskData();
+        }
+        try {
+            com.google.gson.JsonElement parsed = com.google.gson.JsonParser.parseString(json);
+            return parsed.isJsonObject() ? fromJson(parsed.getAsJsonObject()) : new TaskData();
+        } catch (Throwable t) {
+            return new TaskData();
+        }
+    }
+
+    private static String stringOr(JsonObject root, String key, String fallback) {
+        try {
+            return root.has(key) ? root.get(key).getAsString() : fallback;
+        } catch (Throwable t) {
+            return fallback;
+        }
+    }
+
+    /** 每个任务独立的扫描进度（多任务时可以各扫各的）。 */
+    public static final class TaskScan {
+        public int cursor;
+        public long volume;
+        public int minX;
+        public int minY;
+        public int minZ;
+        public int sizeX;
+        public int sizeZ;
+        public String signature = "";
+        public int cooldown;
+        /** 扫到没加载的区块，先停在原地等它加载，别把已有结果当成 0。 */
+        public boolean waitingForChunk;
+        public final Map<String, Integer> accumulator = new HashMap<>();
+
+        public void reset() {
+            this.cursor = 0;
+            this.volume = 0;
+            this.signature = "";
+            this.cooldown = 0;
+            this.waitingForChunk = false;
+            this.accumulator.clear();
+        }
+    }
+}

@@ -1,0 +1,1645 @@
+package cn.materialstockpile;
+
+import cn.materialstockpile.client.HudAnchor;
+import cn.materialstockpile.client.HudOrder;
+import cn.materialstockpile.client.LitematicaBridge;
+import cn.materialstockpile.client.MenuLayout;
+import cn.materialstockpile.net.Board;
+import cn.materialstockpile.net.ClientOps;
+import cn.materialstockpile.net.Payloads;
+import cn.materialstockpile.net.TaskList;
+import cn.materialstockpile.server.ContainerCounter;
+import cn.materialstockpile.server.StockpileScanner;
+import cn.materialstockpile.server.StockpileState;
+import cn.materialstockpile.server.TaskData;
+import cn.materialstockpile.util.WorldKey;
+import cn.materialstockpile.util.BoxMath;
+import cn.materialstockpile.util.ClaimPlanner;
+import cn.materialstockpile.util.CollectDemand;
+import cn.materialstockpile.util.RowBand;
+import cn.materialstockpile.util.ScrollBar;
+import cn.materialstockpile.util.ClaimText;
+import cn.materialstockpile.util.FileName;
+import cn.materialstockpile.util.FileTaskId;
+import fi.dy.masa.litematica.materials.MaterialListEntry;
+import io.netty.buffer.Unpooled;
+import java.io.InputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.Holder;
+import net.minecraft.core.NonNullList;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.Container;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.BundleContents;
+import net.minecraft.world.item.component.ItemContainerContents;
+
+/**
+ * 离线校验：不启动游戏，直接加载 Minecraft / Litematica / 本模组的类跑检查。
+ *
+ * <p>覆盖这些面：
+ * <ol>
+ *   <li>fabric.mod.json 元数据、双端入口类能否加载、mixin 配置是否登记；</li>
+ *   <li>板子 / 任务 / 存档的 JSON 往返，多任务目录与玩家选择，老单任务存档迁移；</li>
+ *   <li>认领规则（不能超额、可撤销、别人认领过还能继续认）；</li>
+ *   <li>容器清点（潜影盒、收纳袋、嵌套深度、过滤）；</li>
+ *   <li>扫描状态机（多任务共享预算、冷却重启、变更才发布、超大区域拒绝）；</li>
+ *   <li>HUD 四角坐标；</li>
+ *   <li>Mixin 注入点（读字节码核对 @Mixin 目标 / @Inject 方法 / 注入点）。</li>
+ * </ol>
+ *
+ * <p>注意：Minecraft 的 Bootstrap 会重定向 System.out，所以先把原始控制台流抓住。
+ */
+public final class VerifyMod {
+    private static final PrintStream OUT = System.out;
+
+    private static int passed;
+    private static int failed;
+    private static boolean bootstrapped;
+
+    public static void main(String[] args) {
+        checkMetadata();
+
+        try {
+            SharedConstants.tryDetectVersion();
+            Bootstrap.bootStrap();
+            bootstrapped = true;
+            check("Minecraft 注册表 bootstrap", true);
+        } catch (Throwable t) {
+            check("Minecraft 注册表 bootstrap", false);
+            print("        " + t);
+        }
+
+        if (bootstrapped) {
+            bindMinimalComponents();
+            run("板子 JSON", VerifyMod::checkBoard);
+            run("任务与存档（多任务）", VerifyMod::checkTasks);
+            run("认领规则", VerifyMod::checkClaims);
+            run("容器清点", VerifyMod::checkCounter);
+            run("材料条目 -> 需求表", VerifyMod::checkMaterialEntries);
+            run("扫描状态机", VerifyMod::checkScanner);
+            run("HUD 锚点", VerifyMod::checkHudAnchor);
+            run("主菜单列位置", VerifyMod::checkMenuLayout);
+            run("文件名处理", VerifyMod::checkFileName);
+            run("文件任务 id", VerifyMod::checkFileTaskId);
+            run("认领文字（玩家名）", VerifyMod::checkClaimText);
+            run("HUD 排序（认领优先）", VerifyMod::checkHudOrder);
+            run("潜影盒换算", VerifyMod::checkBoxMath);
+            run("批量认领计算", VerifyMod::checkClaimPlanner);
+            run("框选行区间", VerifyMod::checkRowBand);
+            run("滚动条拖动", VerifyMod::checkScrollBar);
+            run("区块未加载时保留统计", VerifyMod::checkScanPause);
+            run("双箱子只算一次", VerifyMod::checkChestHalves);
+            run("配置面板", VerifyMod::checkConfigPanel);
+            run("本地模式文件名", VerifyMod::checkWorldKey);
+            run("Servux 读箱子桥接", VerifyMod::checkServuxBridge);
+            run("客户端配置默认值", VerifyMod::checkClientDefaults);
+            run("QuickCraft 自动收集联动", VerifyMod::checkQuickCraft);
+            run("Mixin 注入点", VerifyMod::checkMixinWiring);
+            run("报文编解码", VerifyMod::checkCodec);
+        } else {
+            print("[SKIP] 依赖注册表的检查（bootstrap 不可用）");
+        }
+
+        print("");
+        print("RESULT: " + passed + " passed, " + failed + " failed");
+        OUT.flush();
+        if (failed > 0) {
+            System.exit(1);
+        }
+    }
+
+    private static void run(String title, Runnable body) {
+        print("");
+        print("-- " + title + " --");
+        try {
+            body.run();
+        } catch (Throwable t) {
+            check(title + " 执行未抛异常", false);
+            t.printStackTrace(OUT);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 元数据
+    // ------------------------------------------------------------------
+
+    private static void checkMetadata() {
+        try (InputStream in = VerifyMod.class.getClassLoader().getResourceAsStream("fabric.mod.json")) {
+            check("fabric.mod.json 已打进包里", in != null);
+            if (in == null) {
+                return;
+            }
+            String json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            com.google.gson.JsonObject meta = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            check("mod id == material_stockpile",
+                    "material_stockpile".equals(meta.get("id").getAsString()));
+            check("environment == *", "*".equals(meta.get("environment").getAsString()));
+            check("version == 2.24.0", "2.24.0".equals(meta.get("version").getAsString()));
+
+            String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
+            String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
+            check("主入口可加载: " + mainEntry, loads(mainEntry));
+            check("客户端入口可加载: " + clientEntry, loads(clientEntry));
+
+            com.google.gson.JsonObject depends = meta.getAsJsonObject("depends");
+            check("依赖 fabric-networking-api-v1", depends.has("fabric-networking-api-v1"));
+            check("依赖 fabric-lifecycle-events-v1", depends.has("fabric-lifecycle-events-v1"));
+            check("不强行依赖 litematica（服务端也要能跑）", !depends.has("litematica"));
+
+            com.google.gson.JsonObject suggests = meta.getAsJsonObject("suggests");
+            check("建议 litematica", suggests.has("litematica"));
+            check("建议 malilib", suggests.has("malilib"));
+            check("建议 fabric-rendering-v1", suggests.has("fabric-rendering-v1"));
+
+            check("登记了 mixin 配置", meta.has("mixins")
+                    && meta.getAsJsonArray("mixins").get(0).getAsJsonObject()
+                    .get("config").getAsString().equals("material_stockpile.litematica.mixins.json"));
+            check("mixin 只在客户端加载", meta.has("mixins")
+                    && "client".equals(meta.getAsJsonArray("mixins").get(0).getAsJsonObject()
+                    .get("environment").getAsString()));
+        } catch (Throwable t) {
+            check("元数据检查未抛异常", false);
+            print("        " + t);
+        }
+    }
+
+    private static boolean loads(String className) {
+        try {
+            Class.forName(className, false, VerifyMod.class.getClassLoader());
+            return true;
+        } catch (Throwable t) {
+            print("        " + t);
+            return false;
+        }
+    }
+
+    /**
+     * 离线环境下 Bootstrap 只注册物品、不绑定物品组件，ItemStack 会抛
+     * 「Components not bound yet」。这里给测试用到的物品绑一张最小组件表：
+     * 只影响这个校验进程，和游戏里的真实行为无关。
+     */
+    private static void bindMinimalComponents() {
+        List<Item> items = List.of(Items.STONE, Items.DIRT, Items.GLASS, Items.STICK,
+                Items.SHULKER_BOX, Items.BUNDLE, Items.DIAMOND, Items.OAK_LOG);
+        int bound = 0;
+        for (Item item : items) {
+            try {
+                Holder.Reference<Item> holder = item.builtInRegistryHolder();
+                if (!holder.areComponentsBound()) {
+                    holder.bindComponents(DataComponentMap.builder()
+                            .set(DataComponents.MAX_STACK_SIZE, 64)
+                            .build());
+                }
+                bound++;
+            } catch (Throwable t) {
+                print("        bind " + item + " failed: " + t);
+            }
+        }
+        check("测试用物品组件已手动绑定", bound == items.size());
+    }
+
+    // ------------------------------------------------------------------
+    // 板子
+    // ------------------------------------------------------------------
+
+    private static void checkBoard() {
+        Board board = new Board();
+        board.id = "task-1";
+        board.name = "验证塔";
+        board.fileName = "验证塔.litematic";
+        board.hasBox = true;
+        board.dim = "minecraft:overworld";
+        board.box = new int[]{1, 2, 3, 4, 5, 6};
+        board.editor = "Steve";
+        board.scanPercent = 88;
+        board.rows.add(new Board.Row("minecraft:stone", 100, 40,
+                List.of(new Board.Claim("Steve", 30), new Board.Claim("Alex", 20))));
+        board.rows.add(new Board.Row("minecraft:glass", 10, 10, List.of()));
+
+        Board back = Board.fromJson(board.toJson());
+        check("往返: 任务 id", "task-1".equals(back.id));
+        check("往返: 任务名", "验证塔".equals(back.name));
+        check("往返: 文件名", "验证塔.litematic".equals(back.fileName));
+        check("往返: 仓库坐标", java.util.Arrays.equals(back.box, new int[]{1, 2, 3, 4, 5, 6}));
+        check("往返: 扫描进度", back.scanPercent == 88);
+        check("往返: 条目数", back.rows.size() == 2);
+
+        Board.Row stone = back.rows.get(0);
+        check("往返: 认领明细", stone.claims().size() == 2
+                && stone.claimBy("Steve") == 30 && stone.claimBy("Alex") == 20);
+        check("认领合计 = 50", stone.claimTotal() == 50);
+        check("无人认领的缺口 = 10", stone.unclaimedMissing() == 10);
+        check("缺口 = 60", back.totalMissing() == 60L);
+        check("需求总数 = 110", back.totalNeed() == 110L);
+        check("进度 = 50/110", Math.abs(back.progress() - 50.0 / 110.0) < 1.0E-9);
+        check("只列缺口时只剩 1 项", back.sortedRows(true).size() == 1);
+        check("按缺口排序，石头在前", "minecraft:stone".equals(back.sortedRows(false).get(0).id()));
+
+        // HUD 用稳定顺序：按需求从大到小，收集过程中不跳
+        Board stable = new Board();
+        stable.id = "stable";
+        stable.rows.add(new Board.Row("minecraft:stone", 1000, 900, List.of()));
+        stable.rows.add(new Board.Row("minecraft:glass", 500, 0, List.of()));
+        stable.rows.add(new Board.Row("minecraft:dirt", 300, 300, List.of()));
+        check("稳定排序按需求从大到小（缺口小的石头仍在前）",
+                "minecraft:stone".equals(stable.sortedByNeed(false).get(0).id()));
+        check("缺口排序会先列缺口大的玻璃", "minecraft:glass".equals(stable.sortedRows(true).get(0).id()));
+        check("只列缺口时收齐的行消失", stable.sortedByNeed(true).size() == 2);
+
+        // 收集过程中顺序完全不变：需求相同按 id，跟缺口无关
+        Board tieA = new Board();
+        tieA.id = "tie";
+        tieA.rows.add(new Board.Row("minecraft:stone", 500, 0, List.of()));
+        tieA.rows.add(new Board.Row("minecraft:glass", 500, 0, List.of()));
+        List<String> before = tieA.sortedByNeed(true).stream().map(Board.Row::id).toList();
+        Board tieB = new Board();
+        tieB.id = "tie";
+        tieB.rows.add(new Board.Row("minecraft:stone", 500, 480, List.of()));
+        tieB.rows.add(new Board.Row("minecraft:glass", 500, 0, List.of()));
+        List<String> after = tieB.sortedByNeed(true).stream().map(Board.Row::id).toList();
+        check("收集推进时行顺序不变（需求相同按 id）", before.equals(after));
+
+        // 界面列表：收齐的排到最后
+        Board display = new Board();
+        display.id = "display";
+        display.rows.add(new Board.Row("minecraft:stone", 100, 0, List.of()));
+        display.rows.add(new Board.Row("minecraft:glass", 900, 900, List.of()));
+        display.rows.add(new Board.Row("minecraft:dirt", 300, 0, List.of()));
+        List<String> order = display.sortedForDisplay().stream().map(Board.Row::id).toList();
+        check("收齐的材料排到最后", "minecraft:glass".equals(order.get(order.size() - 1)));
+        check("未收齐的按需求从大到小", order.get(0).equals("minecraft:dirt")
+                && order.get(1).equals("minecraft:stone"));
+        check("坏 JSON 退化成空板而不是崩溃", Board.fromJson("{不是 json").isEmpty());
+        check("空字符串退化成空板", Board.fromJson("").isEmpty());
+    }
+
+    // ------------------------------------------------------------------
+    // 多任务 + 存档
+    // ------------------------------------------------------------------
+
+    private static void checkTasks() {
+        StockpileState state = new StockpileState();
+        TaskData tower = state.ensureTask("task-tower");
+        tower.name = "塔";
+        tower.fileName = "塔.litematic";
+        tower.required.put("minecraft:stone", 1000);
+
+        TaskData farm = state.ensureTask("task-farm");
+        farm.name = "农场";
+        farm.required.put("minecraft:glass", 64);
+
+        check("两份任务并存", state.tasks.size() == 2);
+        check("ensureTask 幂等（同一 id 拿到同一份）", state.ensureTask("task-tower") == tower);
+        // 空 id 会自动生成一个，单独用一份 state 验证，别污染上面的两份
+        StockpileState idState = new StockpileState();
+        check("空 id 会自动生成", !idState.ensureTask("").id.isBlank());
+
+        state.select("Steve", "task-farm");
+        check("玩家选择生效", "task-farm".equals(state.selectedTask("Steve").id));
+        check("没选过的人默认第一份", "task-tower".equals(state.selectedTask("Alex").id));
+
+        TaskList catalogue = state.catalogue();
+        check("目录里有两条", catalogue.tasks.size() == 2);
+        TaskList.Summary summary = catalogue.find("task-farm");
+        check("目录概要带上需求总量", summary != null && summary.need() == 64L);
+        check("目录概要进度为 0（还没清点）", summary != null && Math.abs(summary.progress()) < 1.0E-9);
+        TaskList.Summary towerSummary = catalogue.find("task-tower");
+        check("目录概要带文件名", towerSummary != null && "塔.litematic".equals(towerSummary.fileName()));
+
+        // 目录 JSON 往返（客户端靠它显示文件名）
+        TaskList parsedCatalogue = TaskList.fromJson(catalogue.toJson());
+        check("目录 JSON 往返保留文件名",
+                parsedCatalogue.find("task-tower") != null
+                        && "塔.litematic".equals(parsedCatalogue.find("task-tower").fileName()));
+
+        String json = state.toJson();
+        StockpileState reloaded = new StockpileState();
+        reloaded.fromJson(json);
+        check("存档往返: 任务数", reloaded.tasks.size() == 2);
+        check("存档往返: 材料需求", reloaded.task("task-tower").required.getOrDefault("minecraft:stone", 0) == 1000);
+        check("存档往返: 任务名", "农场".equals(reloaded.task("task-farm").name));
+        check("存档往返: 文件名", "塔.litematic".equals(reloaded.task("task-tower").fileName));
+        check("存档往返: 玩家选择", "task-farm".equals(reloaded.selectedTask("Steve").id));
+
+        check("删除任务", reloaded.removeTask("task-farm"));
+        check("删掉后选择回落到剩下的任务", "task-tower".equals(reloaded.selectedTask("Steve").id));
+
+        // 老版本（1.x）单任务存档迁移
+        StockpileState migrated = new StockpileState();
+        migrated.fromJson("{\"name\":\"老塔\",\"required\":{\"minecraft:stone\":12},"
+                + "\"hasBox\":true,\"dim\":\"minecraft:overworld\",\"box\":[0,0,0,1,1,1],\"editor\":\"Steve\"}");
+        check("老单任务存档迁移成一份任务", migrated.tasks.size() == 1);
+        check("迁移保留任务名", "老塔".equals(migrated.firstTask().name));
+        check("迁移补上了 id", !migrated.firstTask().id.isBlank());
+        check("迁移保留需求", migrated.firstTask().required.getOrDefault("minecraft:stone", 0) == 12);
+
+        Map<String, Integer> many = new LinkedHashMap<>();
+        for (int i = 0; i < TaskData.MAX_ITEMS + 40; i++) {
+            many.put("minecraft:test_" + i, 1);
+        }
+        TaskData big = new TaskData();
+        big.required.putAll(many);
+        TaskData bigBack = TaskData.fromJson(big.toJson());
+        check("材料种数被限制在 " + TaskData.MAX_ITEMS,
+                bigBack.required.size() == TaskData.MAX_ITEMS);
+
+        TaskData clamped = TaskData.fromJson(
+                "{\"required\":{\"minecraft:stone\":999999999},\"hasBox\":false}");
+        check("单项需求被夹到上限", clamped.required.getOrDefault("minecraft:stone", 0) == TaskData.MAX_NEED);
+
+        // 仓库区域：服务端和本地模式共用一份校验
+        TaskData regionTask = new TaskData();
+        regionTask.required.put("minecraft:stone", 10);
+        regionTask.stored.put("minecraft:stone", 3);
+        long beforeVersion = regionTask.version;
+        check("设仓库区域成功", regionTask.applyRegion("minecraft:overworld",
+                new int[]{10, 64, 10, 20, 70, 20}, StockpileScanner.MAX_VOLUME));
+        check("设完 hasBox 为真", regionTask.hasBox);
+        check("设完记下维度", "minecraft:overworld".equals(regionTask.dim));
+        check("设完坐标归一化", regionTask.box[0] == 10 && regionTask.box[3] == 20);
+        check("设完清空旧清点结果", regionTask.stored.isEmpty());
+        check("设完抬版本号", regionTask.version > beforeVersion);
+
+        TaskData tooBig = new TaskData();
+        check("超过上限的框选被拒绝", !tooBig.applyRegion("minecraft:overworld",
+                new int[]{0, 0, 0, 4000, 4000, 4000}, StockpileScanner.MAX_VOLUME));
+        check("被拒绝时不置 hasBox", !tooBig.hasBox);
+        check("坐标不完整被拒绝", !tooBig.applyRegion("minecraft:overworld",
+                new int[]{0, 0, 0}, StockpileScanner.MAX_VOLUME));
+        check("null 坐标被拒绝", !tooBig.applyRegion("minecraft:overworld", null, StockpileScanner.MAX_VOLUME));
+
+        TaskData repaired = TaskData.fromJson(
+                "{\"hasBox\":false,\"dim\":\"minecraft:overworld\",\"box\":[1,2,3,4,5,6]}");
+        check("老存档 hasBox=false 但有坐标时会修复", repaired.hasBox);
+
+        StockpileState snapshotSource = new StockpileState();
+        TaskData snapshotTask = snapshotSource.ensureTask("snap");
+        snapshotTask.required.put("minecraft:stone", 10);
+        snapshotTask.stored.put("minecraft:stone", 4);
+        snapshotTask.stored.put("minecraft:glass", 999);
+        Board snapshot = snapshotTask.snapshot();
+        check("快照带上扫描进度", snapshot.scanPercent == 100);
+        check("快照只包含任务里的材料", snapshot.rows.size() == 1);
+        check("快照里已存数量正确", snapshot.rows.get(0).got() == 4);
+
+        snapshotTask.replaceStored(Map.of("minecraft:stone", 6));
+        check("清点结果变化会抬版本号", snapshotTask.version == 1 && snapshotTask.dirty);
+        snapshotTask.dirty = false;
+        snapshotTask.replaceStored(Map.of("minecraft:stone", 6));
+        check("清点结果没变不抬版本号", snapshotTask.version == 1 && !snapshotTask.dirty);
+    }
+
+    // ------------------------------------------------------------------
+    // 认领
+    // ------------------------------------------------------------------
+
+    private static void checkClaims() {
+        TaskData task = new TaskData();
+        task.id = "claim";
+        task.required.put("minecraft:stone", 100);
+        task.required.put("minecraft:glass", 10);
+
+        check("首次认领成功", task.setClaim("minecraft:stone", "Steve", 30) == null);
+        check("认领数字正确", task.claimedBy("minecraft:stone", "Steve") == 30);
+        check("别人可以继续认领", task.setClaim("minecraft:stone", "Alex", 50) == null);
+        check("合计 80", task.claimedTotal("minecraft:stone") == 80);
+        check("超额被拒绝", task.setClaim("minecraft:stone", "Alex", 71) != null);
+        check("刚好填满可以", task.setClaim("minecraft:stone", "Alex", 70) == null);
+        check("合计正好等于需求", task.claimedTotal("minecraft:stone") == 100);
+        check("已满时别人再加一个被拒绝", task.setClaim("minecraft:stone", "Bob", 1) != null);
+
+        check("调低自己的认领（不占别人额度）", task.setClaim("minecraft:stone", "Alex", 10) == null);
+        check("调低后合计 40", task.claimedTotal("minecraft:stone") == 40);
+        check("撤销认领", task.setClaim("minecraft:stone", "Alex", 0) == null);
+        check("撤销后只剩 Steve", task.claimedTotal("minecraft:stone") == 30
+                && task.claimedBy("minecraft:stone", "Alex") == 0);
+
+        check("任务里没有的物品不能认领", task.setClaim("minecraft:dirt", "Steve", 1) != null);
+        check("空玩家名被拒绝", task.setClaim("minecraft:stone", "", 1) != null);
+
+        task.setClaim("minecraft:glass", "Steve", 4);
+        StockpileState state = new StockpileState();
+        state.tasks.put(task.id, task);
+        StockpileState reloaded = new StockpileState();
+        reloaded.fromJson(state.toJson());
+        TaskData loaded = reloaded.task("claim");
+        check("认领会跟着存档保存", loaded != null
+                && loaded.claimedBy("minecraft:stone", "Steve") == 30
+                && loaded.claimedBy("minecraft:glass", "Steve") == 4);
+
+        // 任务里已经没有的材料，认领要顺手清掉
+        TaskData pruned = new TaskData();
+        pruned.id = "prune";
+        pruned.required.put("minecraft:stone", 10);
+        pruned.setClaim("minecraft:stone", "Steve", 5);
+        check("认领一个已删除的物品会失败而不是留下脏数据", pruned.setClaim("minecraft:glass", "Steve", 5) != null);
+    }
+
+    // ------------------------------------------------------------------
+    // 容器清点
+    // ------------------------------------------------------------------
+
+    private static void checkCounter() {
+        Set<String> filter = new HashSet<>(List.of(
+                "minecraft:stone", "minecraft:shulker_box", "minecraft:stick"));
+
+        Container container = new StubContainer(
+                new ItemStack(Items.STONE, 10),
+                new ItemStack(Items.DIRT, 5),
+                shulkerOf(new ItemStack(Items.STONE, 27)),
+                bundleOf(new ItemStack(Items.STICK, 3)));
+
+        Map<String, Integer> out = new HashMap<>();
+        ContainerCounter.countContainer(container, out, filter);
+        check("石头 = 10(散装) + 27(潜影盒里)", out.getOrDefault("minecraft:stone", 0) == 37);
+        check("不在任务里的泥土被过滤", !out.containsKey("minecraft:dirt"));
+        check("潜影盒本体也计 1 个", out.getOrDefault("minecraft:shulker_box", 0) == 1);
+        check("收纳袋内容也计数", out.getOrDefault("minecraft:stick", 0) == 3);
+
+        Map<String, Integer> emptyOut = new HashMap<>();
+        ContainerCounter.countContainer(new StubContainer(ItemStack.EMPTY, ItemStack.EMPTY), emptyOut, filter);
+        check("空箱子清点结果是空", emptyOut.isEmpty());
+
+        // 4 层潜影盒：前 4 个盒子算数，第 5 层（石头）不再深入
+        ItemStack deep = new ItemStack(Items.STONE, 5);
+        for (int i = 0; i < 4; i++) {
+            deep = shulkerOf(deep);
+        }
+        Map<String, Integer> deepOut = new HashMap<>();
+        ContainerCounter.addStack(deep, deepOut, null, 0);
+        check("嵌套盒本体计 4 个", deepOut.getOrDefault("minecraft:shulker_box", 0) == 4);
+        check("超过深度上限的内容不再计数", !deepOut.containsKey("minecraft:stone"));
+    }
+
+    // ------------------------------------------------------------------
+    // 材料条目 -> 需求表
+    // ------------------------------------------------------------------
+
+    private static void checkMaterialEntries() {
+        List<MaterialListEntry> entries = new ArrayList<>();
+        entries.add(new MaterialListEntry(new ItemStack(Items.STONE, 1), 12000, 9000, 0, 3000));
+        entries.add(new MaterialListEntry(new ItemStack(Items.GLASS, 1), 640, 0, 0, 640));
+        entries.add(new MaterialListEntry(new ItemStack(Items.STICK, 1), 64, 64, 0, 0));
+        entries.add(new MaterialListEntry(new ItemStack(Items.STONE, 1), 12, 12, 0, 0));
+        entries.add(new MaterialListEntry(ItemStack.EMPTY, 999, 999, 0, 0));
+
+        Map<String, Integer> needs = LitematicaBridge.needsFromEntries(entries, 1);
+        check("石头两条合并成 12012", needs.getOrDefault("minecraft:stone", 0) == 12012);
+        check("玻璃 640", needs.getOrDefault("minecraft:glass", 0) == 640);
+        check("空条目被忽略（只有 3 种）", needs.size() == 3);
+
+        Map<String, Integer> doubled = LitematicaBridge.needsFromEntries(entries, 2);
+        check("倍数 2 生效", doubled.getOrDefault("minecraft:glass", 0) == 1280);
+        check("倍数下限 1（传 0 不放大）",
+                LitematicaBridge.needsFromEntries(entries, 0).getOrDefault("minecraft:glass", 0) == 640);
+
+        String taskJson = ClientOps.task("task-abc", "验证塔", "verify.litematic", needs);
+        check("任务报文带 op=task", taskJson.contains("\"op\":\"task\""));
+        check("任务报文带任务 id", taskJson.contains("task-abc"));
+        check("任务报文带文件名", taskJson.contains("\"file\":\"verify.litematic\""));
+        check("任务报文含三种材料", taskJson.contains("minecraft:stone")
+                && taskJson.contains("minecraft:glass") && taskJson.contains("minecraft:stick"));
+    }
+
+    // ------------------------------------------------------------------
+    // 扫描状态机（多任务）
+    // ------------------------------------------------------------------
+
+    private static void checkScanner() {
+        // 1) 线性下标还原坐标：每个格子必须恰好访问一次（非立方体区域最容易写错）
+        int sizeX = 10;
+        int sizeY = 19;
+        int sizeZ = 28;
+        long volume = (long) sizeX * sizeY * sizeZ;
+        boolean[][][] seen = new boolean[sizeX][sizeY][sizeZ];
+        int[] offset = new int[3];
+        boolean everyCellOnce = true;
+        for (long index = 0; index < volume; index++) {
+            StockpileScanner.offsetFor(index, sizeX, sizeZ, offset);
+            if (seen[offset[0]][offset[1]][offset[2]]) {
+                everyCellOnce = false;
+                break;
+            }
+            seen[offset[0]][offset[1]][offset[2]] = true;
+        }
+        check("下标还原坐标：每个格子恰好一次", everyCellOnce);
+
+        // 2) 2400 格 > 单 tick 预算 2048，刚好能验证分帧与收尾
+        TaskData task = new TaskData();
+        task.id = "scan";
+        task.name = "扫描测试";
+        task.required.put("minecraft:stone", 100);
+        task.hasBox = true;
+        task.dim = "minecraft:overworld";
+        task.setBox(new int[]{0, 0, 0, 39, 0, 59});
+
+        Map<Long, Container> world = new HashMap<>();
+        world.put(key(1, 0, 1), new StubContainer(new ItemStack(Items.STONE, 5)));
+        world.put(key(2, 0, 2), new StubContainer(new ItemStack(Items.STONE, 7), new ItemStack(Items.DIRT, 3)));
+        StockpileScanner.BlockProbe probe = (x, y, z) -> world.get(key(x, y, z));
+
+        StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK); // 建几何
+        StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK); // 用一个预算
+        check("分帧扫描：一轮还没扫完", StockpileScanner.percent(task) > 0 && StockpileScanner.percent(task) < 100);
+        check("没扫完时不发布结果", !task.dirty && task.stored.isEmpty());
+
+        StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK); // 收尾
+        check("扫完后石头合计 12", task.stored.getOrDefault("minecraft:stone", 0) == 12);
+        check("任务外的泥土被过滤", !task.stored.containsKey("minecraft:dirt"));
+        check("扫完后发布并抬版本号", task.dirty && task.version == 1L);
+        check("两轮之间进度显示 100", StockpileScanner.percent(task) == 100);
+
+        task.dirty = false;
+        StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK);
+        check("冷却期不会重复计数", task.stored.getOrDefault("minecraft:stone", 0) == 12);
+
+        // 3) 冷却结束后自动开始下一轮（这里曾经有个「扫完把 volume 清零，从此再也不扫」的 bug）
+        pump(probe, task);
+        check("内容没变时不抬版本号", task.version == 1L);
+
+        world.put(key(1, 0, 1), new StubContainer(new ItemStack(Items.STONE, 20)));
+        pump(probe, task);
+        check("内容变了能重新扫到", task.stored.getOrDefault("minecraft:stone", 0) == 27);
+        check("内容变了抬版本号", task.version == 2L);
+
+        // 4) 两份任务各扫各的，互不串味
+        TaskData tower = new TaskData();
+        tower.id = "tower";
+        tower.required.put("minecraft:stone", 10);
+        tower.hasBox = true;
+        tower.dim = "minecraft:overworld";
+        tower.setBox(new int[]{0, 0, 0, 3, 0, 3});
+
+        TaskData farm = new TaskData();
+        farm.id = "farm";
+        farm.required.put("minecraft:stone", 10);
+        farm.hasBox = true;
+        farm.dim = "minecraft:overworld";
+        farm.setBox(new int[]{100, 0, 100, 103, 0, 103});
+
+        Map<Long, Container> twoWorlds = new HashMap<>();
+        twoWorlds.put(key(1, 0, 1), new StubContainer(new ItemStack(Items.STONE, 4)));
+        twoWorlds.put(key(101, 0, 101), new StubContainer(new ItemStack(Items.STONE, 9)));
+        StockpileScanner.BlockProbe probe2 = (x, y, z) -> twoWorlds.get(key(x, y, z));
+
+        for (int i = 0; i < 6; i++) {
+            StockpileScanner.scan(probe2, tower, 64);
+            StockpileScanner.scan(probe2, farm, 64);
+        }
+        check("任务 A 只数自己区域里的（4）", tower.stored.getOrDefault("minecraft:stone", 0) == 4);
+        check("任务 B 只数自己区域里的（9）", farm.stored.getOrDefault("minecraft:stone", 0) == 9);
+
+        // 5) 区域超过体积上限时拒绝扫描
+        TaskData huge = new TaskData();
+        huge.required.put("minecraft:stone", 100);
+        huge.hasBox = true;
+        huge.dim = "minecraft:overworld";
+        huge.setBox(new int[]{0, 0, 0, 200, 99, 200}); // 201*100*201 = 4,040,100
+        check("超大区域体积超过上限", huge.boxVolume() > StockpileScanner.MAX_VOLUME);
+        for (int i = 0; i < 100; i++) {
+            StockpileScanner.scan(probe2, huge, 512);
+        }
+        check("超大区域被跳过，不读任何容器", huge.stored.isEmpty() && huge.version == 0L);
+    }
+
+    /** 反复走扫描，直到越过冷却 + 完成一整轮。 */
+    private static void pump(StockpileScanner.BlockProbe probe, TaskData task) {
+        int calls = StockpileScanner.RESCAN_DELAY_TICKS + 12;
+        for (int i = 0; i < calls; i++) {
+            StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK);
+        }
+    }
+
+    private static long key(int x, int y, int z) {
+        return ((long) (x & 0xFFFF) << 40) | ((long) (y & 0xFFFF) << 20) | (z & 0xFFFF);
+    }
+
+    // ------------------------------------------------------------------
+    // HUD 锚点
+    // ------------------------------------------------------------------
+
+    private static void checkHudAnchor() {
+        int pw = 100;
+        int ph = 50;
+        int margin = 4;
+        int canvasW = 800;
+        int canvasH = 400;
+
+        int[] topLeft = HudAnchor.compute(HudAnchor.TOP_LEFT, canvasW, canvasH, pw, ph, margin, margin);
+        check("左上角坐标", topLeft[0] == margin && topLeft[1] == margin);
+
+        int[] topRight = HudAnchor.compute(HudAnchor.TOP_RIGHT, canvasW, canvasH, pw, ph, margin, margin);
+        check("右上角坐标", topRight[0] == canvasW - pw - margin && topRight[1] == margin);
+
+        int[] bottomLeft = HudAnchor.compute(HudAnchor.BOTTOM_LEFT, canvasW, canvasH, pw, ph, margin, margin);
+        check("左下角坐标", bottomLeft[0] == margin && bottomLeft[1] == canvasH - ph - margin);
+
+        int[] bottomRight = HudAnchor.compute(HudAnchor.BOTTOM_RIGHT, canvasW, canvasH, pw, ph, margin, margin);
+        check("右下角坐标", bottomRight[0] == canvasW - pw - margin && bottomRight[1] == canvasH - ph - margin);
+
+        check("默认锚点是右下角", HudAnchor.BOTTOM_RIGHT.equals(HudAnchor.DEFAULT));
+        check("旧配置里的未知锚点退回默认", HudAnchor.BOTTOM_RIGHT.equals(HudAnchor.normalize("SOMEWHERE")));
+        check("空值退回默认", HudAnchor.BOTTOM_RIGHT.equals(HudAnchor.normalize(null)));
+        check("大小写不敏感", HudAnchor.TOP_LEFT.equals(HudAnchor.normalize(" Top_Left ")));
+
+        int[] topCenter = HudAnchor.compute(HudAnchor.TOP_CENTER, canvasW, canvasH, pw, ph, margin, margin);
+        check("上中坐标水平居中", topCenter[0] == (canvasW - pw) / 2 && topCenter[1] == margin);
+        check("上中有中文名", !HudAnchor.displayName(HudAnchor.TOP_CENTER).isBlank());
+
+        int[] bottomCenter = HudAnchor.compute(HudAnchor.BOTTOM_CENTER, canvasW, canvasH, pw, ph, margin, margin);
+        check("下中坐标水平居中", bottomCenter[0] == (canvasW - pw) / 2 && bottomCenter[1] == canvasH - ph - margin);
+        check("下中有中文名", !HudAnchor.displayName(HudAnchor.BOTTOM_CENTER).isBlank());
+        check("面板里的 center 映射到下中", HudAnchor.BOTTOM_CENTER.equals(HudAnchor.normalize("center")));
+
+        String cycled = HudAnchor.BOTTOM_RIGHT;
+        for (int i = 0; i < 6; i++) {
+            cycled = HudAnchor.next(cycled);
+        }
+        check("锚点循环六次回到原点", HudAnchor.BOTTOM_RIGHT.equals(cycled));
+        check("六种锚点都有中文名", !HudAnchor.displayName(HudAnchor.TOP_LEFT).isBlank()
+                && !HudAnchor.displayName(HudAnchor.TOP_RIGHT).isBlank()
+                && !HudAnchor.displayName(HudAnchor.BOTTOM_LEFT).isBlank()
+                && !HudAnchor.displayName(HudAnchor.BOTTOM_RIGHT).isBlank());
+
+        int[] squeezed = HudAnchor.compute(HudAnchor.BOTTOM_RIGHT, 10, 10, 200, 100, 4, 4);
+        check("面板比屏幕大时不出现负坐标", squeezed[0] == 0 && squeezed[1] == 0);
+    }
+
+    // ------------------------------------------------------------------
+    // 主菜单列位置（把「备货板」插到第 2、3 列之间）
+    // ------------------------------------------------------------------
+
+    private static void checkMenuLayout() {
+        int width = 120;
+        check("第 2 列起点 = 12 + 宽 + 20", MenuLayout.secondColumnX(width) == 12 + width + 20);
+        check("第 3 列起点 = 52 + 宽*2", MenuLayout.syncColumnX(width) == 52 + width * 2);
+        check("原布局里第 2 列和第 3 列正好隔一个列间距",
+                MenuLayout.syncColumnX(width) - (MenuLayout.secondColumnX(width) + width)
+                        == MenuLayout.COLUMN_GAP);
+        check("右移量 = 按钮宽 + 列间距", MenuLayout.shiftAmount(width) == width + MenuLayout.COLUMN_GAP);
+
+        int slot = MenuLayout.syncColumnX(width);
+        int shiftedSyncColumn = slot + MenuLayout.shiftAmount(width);
+        check("插入后我们的右边界与被右移的列之间也是一个列间距",
+                shiftedSyncColumn - (slot + width) == MenuLayout.COLUMN_GAP);
+        check("所需右边界比我们的右边界更靠右", MenuLayout.requiredRightEdge(width) > slot + width);
+        check("宽度异常时兜底不小于 80", MenuLayout.sanitizeButtonWidth(0) >= 80);
+        check("列位置随宽度单调增长",
+                MenuLayout.syncColumnX(140) > MenuLayout.syncColumnX(120));
+    }
+
+    // ------------------------------------------------------------------
+    // 文件任务 id + 未加载投影的文件往返
+    // ------------------------------------------------------------------
+
+    private static void checkFileTaskId() {
+        check("短路径直接拼成 id", "file:城堡/主塔.litematic".equals(FileTaskId.of("城堡/主塔.litematic")));
+        check("Windows 反斜杠被统一", FileTaskId.of("城堡\\主塔.litematic")
+                .equals(FileTaskId.of("城堡/主塔.litematic")));
+        check("大小写不敏感（Windows 文件系统）",
+                FileTaskId.of("Tower.LITEMATIC").equals(FileTaskId.of("tower.litematic")));
+        check("开头的 ./ 被去掉", "file:a.litematic".equals(FileTaskId.of("./a.litematic")));
+        check("开头的斜杠被去掉", "file:a/b.litematic".equals(FileTaskId.of("/a/b.litematic")));
+
+        String deep = "很深的一层目录/".repeat(20) + "塔.litematic";
+        String longId = FileTaskId.of(deep);
+        check("超长路径换成摘要", longId.length() <= FileTaskId.MAX_LENGTH && longId.length() > 0);
+        check("摘要稳定（同一文件永远同一个 id）", longId.equals(FileTaskId.of(deep)));
+        check("不同文件摘要不同", !longId.equals(FileTaskId.of(deep + "x")));
+
+        String fileId = FileTaskId.of("a/b.litematic");
+        StockpileState state = new StockpileState();
+        check("服务端原样接受文件任务 id", fileId.equals(state.ensureTask(fileId).id));
+        check("file: 前缀不算空 id", !fileId.equals(state.ensureTask("").id));
+
+        check("displayName 去掉扩展名", "主塔".equals(FileTaskId.displayName("主塔.litematic")));
+        check("displayName 对无扩展名原样返回", "abc".equals(FileTaskId.displayName("abc")));
+        check("空路径也能生成合法 id", "file:".equals(FileTaskId.of(null)));
+    }
+
+    // ------------------------------------------------------------------
+    // 文件名处理（从路径里取文件名给界面显示）
+    // ------------------------------------------------------------------
+
+    private static void checkFileName() {
+        check("取最后一段（正斜杠）", "a.litematic".equals(FileName.fromPath("dir/sub/a.litematic")));
+        check("取最后一段（反斜杠）", "a.litematic".equals(FileName.fromPath("C:\\x\\y\\a.litematic")));
+        check("没有目录时原样返回", "a.litematic".equals(FileName.fromPath("a.litematic")));
+        check("两侧空格被去掉", "a.litematic".equals(FileName.fromPath("  dir/a.litematic  ")));
+        check("null 返回空串", FileName.fromPath(null).isEmpty());
+        check("空白返回空串", FileName.fromPath("   ").isEmpty());
+
+        check("超长文件名中间省略", FileName.shorten("abcdefghij.litematic", 10).contains("…"));
+        check("超长文件名截断后长度不超标", FileName.shorten("abcdefghij.litematic", 10).length() == 10);
+        check("不超长时原样返回", "a.litematic".equals(FileName.shorten("a.litematic", 40)));
+        check("null 文件名返回空串", FileName.shorten(null, 10).isEmpty());
+
+        check("sameText 忽略大小写和空格", FileName.sameText(" 主塔.LITEMATIC ", "主塔.litematic"));
+        check("sameText 对 null 返回 false", !FileName.sameText(null, "a"));
+    }
+
+    // ------------------------------------------------------------------
+    // 认领文字（把认领人名字渲染成人能读的字符串）
+    // ------------------------------------------------------------------
+
+    private static void checkClaimText() {
+        List<Board.Claim> none = List.of();
+        check("没人认领时 inline 为空", ClaimText.inline(none, 3).isEmpty());
+        check("null 也不崩", ClaimText.inline(null, 3).isEmpty());
+
+        // HUD 上只看自己那一条
+        List<Board.Claim> mixed = List.of(new Board.Claim("Steve", 2000), new Board.Claim("Alex", 1500));
+        check("HUD：自己认领了就显示「我 N」", "我 2,000".equals(ClaimText.self(mixed, "Steve")));
+        check("HUD：别人认领的不显示", ClaimText.self(mixed, "Bob").isEmpty());
+        check("HUD：没人认领时为空", ClaimText.self(none, "Steve").isEmpty());
+        check("HUD：null 名单为空", ClaimText.self(null, "Steve").isEmpty());
+        check("HUD：null 玩家名为空", ClaimText.self(mixed, null).isEmpty());
+        check("HUD：空玩家名为空", ClaimText.self(mixed, "").isEmpty());
+
+        List<Board.Claim> one = List.of(new Board.Claim("Steve", 2000));
+        check("一个人：名字 + 数量", "Steve 2,000".equals(ClaimText.inline(one, 3)));
+
+        List<Board.Claim> two = List.of(new Board.Claim("Steve", 2000), new Board.Claim("Alex", 1500));
+        check("两个人用 · 分开", "Steve 2,000 · Alex 1,500".equals(ClaimText.inline(two, 3)));
+        check("限制 1 个人时收尾写等N人", "Steve 2,000 等2人".equals(ClaimText.inline(two, 1)));
+
+        List<Board.Claim> three = List.of(
+                new Board.Claim("Steve", 2000), new Board.Claim("Alex", 1500), new Board.Claim("张三", 300));
+        check("三个人全列出来", "Steve 2,000 · Alex 1,500 · 张三 300".equals(ClaimText.inline(three, 5)));
+        check("只列两个人时提示还有几个人",
+                ClaimText.inline(three, 2).endsWith("等3人"));
+        check("中文名字不会被截断成乱码", ClaimText.inline(three, 5).contains("张三 300"));
+
+        check("合计认领数量", ClaimText.total(three) == 3800);
+        check("合计对 null 返回 0", ClaimText.total(null) == 0);
+
+        List<String> lines = ClaimText.lines(two);
+        check("明细行数等于认领人数", lines.size() == 2);
+        check("明细行包含名字和数量", lines.get(0).contains("Steve") && lines.get(0).contains("2,000"));
+        check("没人认领时明细为空", ClaimText.lines(none).isEmpty());
+
+        check("千分位格式化", "1,234,567".equals(ClaimText.count(1234567L)));
+        check("小数字不加分隔", "0".equals(ClaimText.count(0L)));
+    }
+
+    // ------------------------------------------------------------------
+    // HUD 排序：自己认领的排最前
+    // ------------------------------------------------------------------
+
+    private static void checkHudOrder() {
+        Board.Row stone = new Board.Row("minecraft:stone", 1000, 100, List.of(new Board.Claim("Steve", 300)));
+        Board.Row glass = new Board.Row("minecraft:glass", 500, 0, List.of(new Board.Claim("Alex", 200)));
+        Board.Row dirt = new Board.Row("minecraft:dirt", 800, 0, List.of());
+        Board.Row stick = new Board.Row("minecraft:stick", 64, 0,
+                List.of(new Board.Claim("Steve", 10), new Board.Claim("Alex", 5)));
+
+        List<Board.Row> sorted = List.of(dirt, stone, glass, stick);
+
+        List<Board.Row> mineFirst = HudOrder.claimsFirst(sorted, "Steve");
+        check("自己认领的两种材料被提到前面", mineFirst.get(0) == stone && mineFirst.get(1) == stick);
+        check("剩下两种保持原顺序", mineFirst.get(2) == dirt && mineFirst.get(3) == glass);
+        check("总行数不变（只是重排）", mineFirst.size() == sorted.size());
+
+        List<Board.Row> notMine = HudOrder.claimsFirst(sorted, "Bob");
+        check("我没认领时顺序不动", notMine == sorted);
+
+        check("空名字时顺序不动", HudOrder.claimsFirst(sorted, "") == sorted);
+        check("null 名字时顺序不动", HudOrder.claimsFirst(sorted, null) == sorted);
+        check("空列表不会崩", HudOrder.claimsFirst(List.of(), "Steve").isEmpty());
+        check("null 列表返回空", HudOrder.claimsFirst(null, "Steve").isEmpty());
+
+        check("统计我认领了几种材料", HudOrder.claimedKinds(sorted, "Steve") == 2);
+        check("别人认领的不算我的", HudOrder.claimedKinds(sorted, "Bob") == 0);
+
+        // 「只看自己认领的」模式
+        List<Board.Row> onlyMine = HudOrder.claimsOnly(sorted, "Steve");
+        check("只看认领：只剩我认领的两项", onlyMine.size() == 2 && onlyMine.get(0) == stone && onlyMine.get(1) == stick);
+        check("只看认领：保持原顺序", onlyMine.get(0) == stone && onlyMine.get(1) == stick);
+        check("只看认领：我一项都没认领时为空", HudOrder.claimsOnly(sorted, "Bob").isEmpty());
+        check("只看认领：空名字返回空", HudOrder.claimsOnly(sorted, "").isEmpty());
+        check("只看认领：null 名字返回空", HudOrder.claimsOnly(sorted, null).isEmpty());
+        check("只看认领：null 列表返回空", HudOrder.claimsOnly(null, "Steve").isEmpty());
+    }
+
+    // ------------------------------------------------------------------
+    // 潜影盒换算
+    // ------------------------------------------------------------------
+
+    private static void checkBoxMath() {
+        check("一盒 = 27 格 × 64", BoxMath.capacity(64) == 1728);
+        check("一盒 = 27 格 × 16（末影珍珠）", BoxMath.capacity(16) == 432);
+        check("一盒 = 27 格 × 1（工具）", BoxMath.capacity(1) == 27);
+        check("堆叠上限 0 也当 1 处理", BoxMath.capacity(0) == 27);
+
+        check("0 个不需要盒", BoxMath.boxesFor(0, 64) == 0);
+        check("负数按 0", BoxMath.boxesFor(-100, 64) == 0);
+        check("1 个也要 1 盒", BoxMath.boxesFor(1, 64) == 1);
+        check("刚好一盒还是 1 盒", BoxMath.boxesFor(1728, 64) == 1);
+        check("多一个就要 2 盒", BoxMath.boxesFor(1729, 64) == 2);
+        check("9000 个石头 = 6 盒（向上取整）", BoxMath.boxesFor(9000, 64) == 6);
+        check("堆叠 1 的物品按 27 一盒", BoxMath.boxesFor(28, 1) == 2);
+        check("超大数量不溢出", BoxMath.boxesFor(Long.MAX_VALUE, 1) > 0);
+
+        check("够一盒时显示「N 盒」", "1 盒".equals(BoxMath.format(1728, 64)));
+        check("满盒 + 组 + 个 拆开显示", "5 盒 + 5 组 + 40 个".equals(BoxMath.format(9000, 64)));
+        check("正好满盒不写余数", "6 盒".equals(BoxMath.format(6 * 1728L, 64)));
+        check("只差几组时只写组", "1 组".equals(BoxMath.format(64, 64)));
+        check("只差几个时只写个", "30 个".equals(BoxMath.format(30, 64)));
+        check("差满盒 + 零头", "1 盒 + 30 个".equals(BoxMath.format(1728 + 30, 64)));
+        check("差满盒 + 整组", "1 盒 + 2 组".equals(BoxMath.format(1728 + 128, 64)));
+        check("0 个显示 0", "0".equals(BoxMath.format(0, 64)));
+        check("末影珍珠 500 个 = 1 盒 + 4 组 + 4 个", "1 盒 + 4 组 + 4 个".equals(BoxMath.format(500, 16)));
+        check("堆叠 1 的工具直接按个算", "1 盒 + 1 个".equals(BoxMath.format(28, 1)));
+        check("刚好一盒工具", "1 盒".equals(BoxMath.format(27, 1)));
+
+        // HUD 的紧凑写法：最多两段，和投影材料列表一个感觉但不长
+        check("整组以下直接给个数", "8".equals(BoxMath.compact(8, 64)));
+        check("不够一盒给组+个", "2 组 + 24".equals(BoxMath.compact(152, 64)));
+        check("整盒只写盒", "3 盒".equals(BoxMath.compact(3 * 1728, 64)));
+        check("整盒带余数最多两段", "3 盒 + 40".equals(BoxMath.compact(3 * 1728 + 40, 64)));
+        check("不可堆叠物品按盒算", "1 盒 + 1".equals(BoxMath.compact(28, 1)));
+        check("0 就是 0", "0".equals(BoxMath.compact(0, 64)));
+    }
+
+    // ------------------------------------------------------------------
+    // 批量认领计算（多选后一键认领）
+    // ------------------------------------------------------------------
+
+    private static void checkClaimPlanner() {
+        // 石头：需求 1000，已认领 我 200 + Alex 300 → 我最多能到 700
+        Board.Row stone = new Board.Row("minecraft:stone", 1000, 0,
+                List.of(new Board.Claim("Steve", 200), new Board.Claim("Alex", 300)));
+        // 玻璃：没人认领，需求 64
+        Board.Row glass = new Board.Row("minecraft:glass", 64, 0, List.of());
+        // 圆石：我一个人认领满了
+        Board.Row cobble = new Board.Row("minecraft:cobblestone", 500, 0,
+                List.of(new Board.Claim("Steve", 500)));
+        List<Board.Row> rows = List.of(stone, glass, cobble);
+
+        check("单项可用额度 = 需求 - 别人认领", ClaimPlanner.allowedFor(stone, "Steve") == 700);
+        check("没人认领时额度就是需求", ClaimPlanner.allowedFor(glass, "Steve") == 64);
+        check("自己认领满时额度等于自己已认领", ClaimPlanner.allowedFor(cobble, "Steve") == 500);
+
+        java.util.Map<String, Integer> add = ClaimPlanner.planAdd(rows, "Steve", 100);
+        check("批量 +100 只包含有变化的项", add.size() == 2 && !add.containsKey("minecraft:cobblestone"));
+        check("批量 +100：石头 200→300", add.get("minecraft:stone") == 300);
+        check("批量 +100：玻璃 0→64（不足 100 直接到上限）", add.get("minecraft:glass") == 64);
+
+        java.util.Map<String, Integer> fill = ClaimPlanner.planFill(rows, "Steve");
+        check("认领全部缺口：石头到 700", fill.get("minecraft:stone") == 700);
+        check("认领全部缺口：满额项不重复提交", !fill.containsKey("minecraft:cobblestone"));
+
+        // 一键认领全部材料（不用先选，按缺口算）
+        java.util.Map<String, Integer> allPlan = ClaimPlanner.planFillMissing(rows, "Steve");
+        check("一键认领覆盖所有还缺的行", allPlan.size() == 2
+                && allPlan.containsKey("minecraft:stone")
+                && allPlan.containsKey("minecraft:glass"));
+        check("一键认领按缺口算（已有 800 时只认 200 的缺）",
+                ClaimPlanner.planFillMissing(List.of(
+                        new Board.Row("minecraft:stone", 1000, 800, List.of())), "Steve")
+                        .get("minecraft:stone") == 200);
+        check("已收齐的行不再认领", ClaimPlanner.planFillMissing(List.of(
+                new Board.Row("minecraft:glass", 64, 64, List.of())), "Steve").isEmpty());
+        check("缺口全被别人认领后一键认领没有变化", ClaimPlanner.planFillMissing(List.of(
+                new Board.Row("minecraft:stone", 1000, 0, List.of(
+                        new Board.Claim("Steve", 200), new Board.Claim("Alex", 800)))), "Steve").isEmpty());
+        check("我已认领的部分不会被重复认领", ClaimPlanner.planFillMissing(List.of(
+                new Board.Row("minecraft:stone", 1000, 0, List.of(
+                        new Board.Claim("Steve", 200), new Board.Claim("Alex", 300)))), "Steve")
+                .get("minecraft:stone") == 700);
+
+        java.util.Map<String, Integer> release = ClaimPlanner.planRelease(rows, "Steve");
+        check("批量撤销只包含我认领过的项", release.size() == 2
+                && release.get("minecraft:stone") == 0 && release.get("minecraft:cobblestone") == 0);
+        check("批量撤销不含我没认领的玻璃", !release.containsKey("minecraft:glass"));
+
+        check("没选任何材料时计划为空", ClaimPlanner.planAdd(List.of(), "Steve", 100).isEmpty());
+        check("null 列表返回空计划", ClaimPlanner.planFill(null, "Steve").isEmpty());
+        check("非正数增量不产生变化", ClaimPlanner.planAdd(rows, "Steve", 0).isEmpty());
+        check("别人认领时按别人的额度算", ClaimPlanner.planFill(rows, "Alex").get("minecraft:stone") == 1000 - 200);
+
+        // 超过单次上限要截断，不能把几千项塞进一个报文
+        List<Board.Row> many = new ArrayList<>();
+        for (int i = 0; i < ClaimPlanner.MAX_BATCH + 20; i++) {
+            many.add(new Board.Row("minecraft:test_" + i, 10, 0, List.of()));
+        }
+        check("批量认领被限制在 " + ClaimPlanner.MAX_BATCH + " 项",
+                ClaimPlanner.planFill(many, "Steve").size() == ClaimPlanner.MAX_BATCH);
+    }
+
+    // ------------------------------------------------------------------
+    // 客户端配置默认值
+    // ------------------------------------------------------------------
+
+    private static void checkClientDefaults() {
+        var config = cn.materialstockpile.client.ClientConfig.get();
+        check("默认打开面板键 = M,Z", "M,Z".equals(config.openKey));
+        check("默认框选仓库键 = LEFT_SHIFT,C", "LEFT_SHIFT,C".equals(config.regionKey));
+        check("默认打开配置键 = M,X", "M,X".equals(config.configsKey));
+        check("三个键位不能重复", !config.openKey.equals(config.regionKey)
+                && !config.openKey.equals(config.configsKey)
+                && !config.configsKey.equals(config.regionKey));
+        check("默认 HUD 贴右下角", HudAnchor.BOTTOM_RIGHT.equals(config.hudAnchor));
+        check("默认按潜影盒计", "boxes".equals(config.hudCountMode));
+        check("默认 HUD 只看自己认领的", config.hudOnlyMyClaims);
+        check("默认把背包也算进已收集", config.countCarried);
+
+        // 老配置升级：只有「还是老默认值」的才换，自定义的不动
+        check("老默认 F9 升级成 M,Z",
+                "M,Z".equals(cn.materialstockpile.client.ClientConfig.migrateKey("F9", "F9", "M,Z")));
+        check("上一版默认 M,C 也升级成 M,Z",
+                "M,Z".equals(cn.materialstockpile.client.ClientConfig.migrateKey("M,C", "M,C", "M,Z")));
+        check("老默认 F8 升级成 左Shift+C",
+                "LEFT_SHIFT,C".equals(cn.materialstockpile.client.ClientConfig.migrateKey("F8", "F8", "LEFT_SHIFT,C")));
+        check("玩家自定义的键不动",
+                "LEFT_ALT+X".equals(cn.materialstockpile.client.ClientConfig.migrateKey("LEFT_ALT+X", "F9", "M,Z")));
+        check("空键位填成新默认",
+                "M,Z".equals(cn.materialstockpile.client.ClientConfig.migrateKey("", "F9", "M,Z")));
+
+        // 键位展示：英文键名换成中文
+        check("键位展示好读", "左Shift + C".equals(cn.materialstockpile.client.Keybinds.pretty("LEFT_SHIFT + C")));
+    }
+
+    // ------------------------------------------------------------------
+    // QuickCraft 的自动收集联动
+    // ------------------------------------------------------------------
+
+    private static void checkQuickCraft() {
+        // 1) 我们自己的换算逻辑
+        Board.Row stone = new Board.Row("minecraft:stone", 1000, 200, List.of());
+        Board.Row done = new Board.Row("minecraft:glass", 64, 64, List.of());
+        Board.Row dirt = new Board.Row("minecraft:dirt", 50, 0, List.of());
+        List<Board.Row> rows = List.of(stone, done, dirt);
+
+        java.util.Map<String, Integer> missing = CollectDemand.missingByItem(rows);
+        check("只挑还缺的物品", missing.size() == 2 && !missing.containsKey("minecraft:glass"));
+        check("缺口数字正确", missing.get("minecraft:stone") == 800 && missing.get("minecraft:dirt") == 50);
+        check("有缺口时 hasDemand 为真", CollectDemand.hasDemand(rows));
+        check("全齐时 hasDemand 为假", !CollectDemand.hasDemand(List.of(done)));
+        check("空板没有需求", CollectDemand.missingByItem(List.of()).isEmpty());
+        check("null 也不崩", CollectDemand.missingByItem(null).isEmpty());
+
+        List<Board.Row> many = new ArrayList<>();
+        for (int i = 0; i < CollectDemand.MAX_ITEMS + 10; i++) {
+            many.add(new Board.Row("minecraft:test_" + i, 10, 0, List.of()));
+        }
+        check("单次最多喂 " + CollectDemand.MAX_ITEMS + " 种材料",
+                CollectDemand.missingByItem(many).size() == CollectDemand.MAX_ITEMS);
+
+        // 2) 我们 mixin 的注入点（字节码里读，不依赖 QuickCraft 在不在）
+        checkMixin("cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class",
+                "com.yiyihehe.quickcraft.litematica.QuickLitematicaMaterialLists",
+                Map.of("getVisibleMaterialRequests", "RETURN", "hasVisibleMaterialLists", "RETURN"));
+        check("QuickCraft mixin 配置已打进包里",
+                VerifyMod.class.getClassLoader().getResource("material_stockpile.quickcraft.mixins.json") != null);
+
+        // 3) QuickCraft 在不在：在就核对它这一版的接口没变
+        Class<?> lists;
+        try {
+            lists = Class.forName("com.yiyihehe.quickcraft.litematica.QuickLitematicaMaterialLists",
+                    false, VerifyMod.class.getClassLoader());
+        } catch (Throwable t) {
+            print("[SKIP] 没装 QuickCraft，跳过接口核对（mixin 注入点上面已验）");
+            return;
+        }
+        try {
+            check("QuickCraft 有 getVisibleMaterialRequests(Player)",
+                    lists.getMethod("getVisibleMaterialRequests",
+                            net.minecraft.world.entity.player.Player.class) != null);
+            check("QuickCraft 有 hasVisibleMaterialLists(Player)",
+                    lists.getMethod("hasVisibleMaterialLists",
+                            net.minecraft.world.entity.player.Player.class) != null);
+
+            Class<?> request = Class.forName("com.yiyihehe.quickcraft.QuickMaterialCollector$MaterialRequest",
+                    false, VerifyMod.class.getClassLoader());
+            check("MaterialRequest 构造器 (ItemStack,int)",
+                    request.getConstructor(ItemStack.class, int.class) != null);
+            check("MaterialRequest 有 stack()", request.getMethod("stack") != null);
+            check("MaterialRequest 有 count()", request.getMethod("count") != null);
+        } catch (Throwable t) {
+            check("QuickCraft 接口核对未抛异常", false);
+            print("        " + t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 双箱子：左右两个方块返回同一个合并容器，只能算一次
+    // ------------------------------------------------------------------
+
+    private static void checkChestHalves() {
+        net.minecraft.world.level.block.state.BlockState left = net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING,
+                        net.minecraft.core.Direction.NORTH)
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.CHEST_TYPE,
+                        net.minecraft.world.level.block.state.properties.ChestType.LEFT);
+        net.minecraft.world.level.block.state.BlockState right = left.setValue(
+                net.minecraft.world.level.block.state.properties.BlockStateProperties.CHEST_TYPE,
+                net.minecraft.world.level.block.state.properties.ChestType.RIGHT);
+
+        net.minecraft.core.BlockPos a = new net.minecraft.core.BlockPos(10, 64, 10);
+        net.minecraft.core.Direction dir = net.minecraft.world.level.block.ChestBlock.getConnectedDirection(left);
+        net.minecraft.core.BlockPos b = a.relative(dir);
+
+        boolean skipA = ContainerCounter.isSecondaryHalf(left, a);
+        boolean skipB = ContainerCounter.isSecondaryHalf(right, b);
+        check("双箱子只跳过其中一个半边", skipA != skipB);
+        check("被跳过的那半坐标更大", (skipA ? a : b).compareTo(skipA ? b : a) > 0);
+
+        net.minecraft.world.level.block.state.BlockState single = net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.CHEST_TYPE,
+                        net.minecraft.world.level.block.state.properties.ChestType.SINGLE);
+        check("单箱子不跳过", !ContainerCounter.isSecondaryHalf(single, a));
+        check("非箱子方块不跳过", !ContainerCounter.isSecondaryHalf(
+                net.minecraft.world.level.block.Blocks.STONE.defaultBlockState(), a));
+        check("空状态不崩", !ContainerCounter.isSecondaryHalf(null, a));
+    }
+    // ------------------------------------------------------------------
+    // 滚动条拖动换算
+    // ------------------------------------------------------------------
+
+    private static void checkScrollBar() {
+        check("内容不够长时不动", ScrollBar.scrollForDrag(0, 50, 200, 50, 0) == 0);
+        check("向下拖到底就是最大偏移", ScrollBar.scrollForDrag(0, 200, 200, 50, 900) == 900);
+        check("拖过头也夹在最大值", ScrollBar.scrollForDrag(800, 500, 200, 50, 900) == 900);
+        check("向上拖到头就是 0", ScrollBar.scrollForDrag(100, -500, 200, 50, 900) == 0);
+        check("拖一半轨道滚一半内容", ScrollBar.scrollForDrag(0, 75, 200, 50, 900) == 450);
+        check("从中间开始按位移累加", ScrollBar.scrollForDrag(300, 25, 200, 50, 900) == 450);
+        check("滑块等于轨道时不除零", ScrollBar.scrollForDrag(0, 10, 50, 50, 10) == 10);
+    }
+    // ------------------------------------------------------------------
+    // 人跑远了：区块卸载时别把已统计的数字清零
+    // ------------------------------------------------------------------
+
+    private static void checkScanPause() {
+        TaskData task = new TaskData();
+        task.id = "pause";
+        task.required.put("minecraft:stone", 10);
+        task.setBox(new int[]{0, 0, 0, 3, 0, 3});
+        task.hasBox = true;
+
+        // 第一次只建几何
+        StockpileScanner.scan(unloadedProbe(), task, 64);
+        task.stored.put("minecraft:stone", 7);
+
+        int processed = StockpileScanner.scan(unloadedProbe(), task, 64);
+        check("区块没加载时不推进扫描", processed == 0);
+        check("区块没加载时保留已统计的数字", task.stored.getOrDefault("minecraft:stone", 0) == 7);
+        check("区块没加载时标记等待", task.scan.waitingForChunk);
+
+        // 加载回来：继续扫完这一轮，数字才按实际结果更新
+        for (int i = 0; i < 40 && task.scan.cooldown == 0; i++) {
+            StockpileScanner.scan(loadedEmptyProbe(), task, 64);
+        }
+        check("区块加载回来后继续扫完一轮", task.scan.cooldown > 0 || task.scan.cursor == 0);
+        check("扫完一轮后等待标记清除", !task.scan.waitingForChunk);
+        check("扫完一轮按实际（空箱）结果更新", task.stored.isEmpty());
+
+        // 快照里带上「仓库没加载」标志
+        TaskData snapTask = new TaskData();
+        snapTask.id = "snap2";
+        snapTask.required.put("minecraft:stone", 10);
+        snapTask.setBox(new int[]{0, 0, 0, 1, 0, 1});
+        snapTask.hasBox = true;
+        Board loaded = snapTask.snapshot();
+        check("默认认为仓库已加载", loaded.boxLoaded);
+        snapTask.scan.waitingForChunk = true;
+        check("等待区块时快照标记未加载", !snapTask.snapshot().boxLoaded);
+        check("未加载标志会存档往返", !Board.fromJson(snapTask.snapshot().toJson()).boxLoaded);
+    }
+
+    private static StockpileScanner.BlockProbe unloadedProbe() {
+        return new StockpileScanner.BlockProbe() {
+            @Override
+            public boolean isLoaded(int x, int z) {
+                return false;
+            }
+
+            @Override
+            public net.minecraft.world.Container containerAt(int x, int y, int z) {
+                return null;
+            }
+        };
+    }
+
+    private static StockpileScanner.BlockProbe loadedEmptyProbe() {
+        return new StockpileScanner.BlockProbe() {
+            @Override
+            public net.minecraft.world.Container containerAt(int x, int y, int z) {
+                return null;
+            }
+        };
+    }
+    // ------------------------------------------------------------------
+    // Shift+拖动框选：拖拽区域 -> 行号区间
+    // ------------------------------------------------------------------
+
+    private static void checkRowBand() {
+        int listTop = 100;
+        int rowHeight = 16;
+        int count = 10;
+        // 行内容从 listTop + 2 开始，每行 16px
+
+        int[] partial = RowBand.range(100, 140, listTop, 0, rowHeight, count);
+        check("框选 100~140 盖到第 0~2 行", partial[0] == 0 && partial[1] == 2);
+        check("覆盖判断包含两端", RowBand.covers(partial, 0) && RowBand.covers(partial, 2));
+        check("覆盖判断排除区间外", !RowBand.covers(partial, 3));
+
+        int[] beyond = RowBand.range(90, 9999, listTop, 0, rowHeight, count);
+        check("拖出面板下方会夹到最后一行", beyond[0] == 0 && beyond[1] == count - 1);
+
+        int[] above = RowBand.range(40, 60, listTop, 0, rowHeight, count);
+        check("拖在列表上方算空", above[0] == -1);
+
+        int[] scrolled = RowBand.range(100, 116, listTop, 20, rowHeight, count);
+        check("滚动后行号跟着偏移", scrolled[0] == 1 && scrolled[1] == 2);
+
+        int[] reversed = RowBand.range(140, 100, listTop, 0, rowHeight, count);
+        check("从下往上拖结果一致", reversed[0] == partial[0] && reversed[1] == partial[1]);
+
+        check("空列表算空", RowBand.range(100, 200, listTop, 0, rowHeight, 0)[0] == -1);
+        check("行高非法算空", RowBand.range(100, 200, listTop, 0, 0, 5)[0] == -1);
+        check("空区间 covers 为假", !RowBand.covers(new int[]{-1, -1}, 0));
+        check("null 区间 covers 为假", !RowBand.covers(null, 0));
+    }
+
+    // ------------------------------------------------------------------
+    // Servux 读箱子：核对 Litematica 里我们用到的那几个 API 还在
+    // ------------------------------------------------------------------
+
+    private static void checkServuxBridge() {
+        ClassLoader loader = VerifyMod.class.getClassLoader();
+        Class<?> manager;
+        try {
+            manager = Class.forName("fi.dy.masa.litematica.data.EntityDataManager", false, loader);
+        } catch (Throwable t) {
+            print("[SKIP] 没装 Litematica，跳过 Servux 桥接检查");
+            return;
+        }
+        try {
+            check("Litematica 有 EntityDataManager.getInstance()", manager.getMethod("getInstance") != null);
+            check("有 hasServuxServer()", manager.getMethod("hasServuxServer") != null);
+            check("有 isEnabled()（实体数据同步开关）", manager.getMethod("isEnabled") != null);
+            check("有 isBackupEnabled()", manager.getMethod("isBackupEnabled") != null);
+            check("有 requestMetadata()（探测 Servux）", manager.getMethod("requestMetadata") != null);
+            check("有 getBlockInventoryWrapped(Level,BlockPos,boolean)",
+                    manager.getMethod("getBlockInventoryWrapped",
+                            net.minecraft.world.level.Level.class,
+                            net.minecraft.core.BlockPos.class,
+                            boolean.class) != null);
+            check("返回的是容器",
+                    manager.getMethod("getBlockInventoryWrapped",
+                            net.minecraft.world.level.Level.class,
+                            net.minecraft.core.BlockPos.class,
+                            boolean.class).getReturnType() == net.minecraft.world.Container.class);
+            check("hasServuxServer() 返回 boolean",
+                    manager.getMethod("hasServuxServer").getReturnType() == boolean.class);
+
+            Class<?> handler = Class.forName(
+                    "fi.dy.masa.litematica.network.ServuxLitematicaHandler", false, loader);
+            check("Litematica 内置 Servux 客户端协议", handler.getField("CHANNEL_ID") != null);
+        } catch (Throwable t) {
+            check("Servux 桥接接口核对未抛异常", false);
+            print("        " + t);
+        }
+    }
+    // ------------------------------------------------------------------
+    // 本地模式：存档 -> 文件名
+    // ------------------------------------------------------------------
+
+    private static void checkWorldKey() {
+        check("中文存档名会被替换成安全字符", WorldKey.sanitize("我的世界").equals("____"));
+        check("普通服务器地址保持不变", WorldKey.sanitize("mc.acmax.icu").equals("mc.acmax.icu"));
+        check("null 用兜底名", WorldKey.sanitize(null).equals("world"));
+        check("空白用兜底名", WorldKey.sanitize("   ").equals("world"));
+
+        StringBuilder longName = new StringBuilder();
+        for (int i = 0; i < 80; i++) {
+            longName.append('a');
+        }
+        String shortKey = WorldKey.sanitize(longName.toString());
+        check("超长名字会被截断并补哈希", shortKey.length() > WorldKey.MAX_LENGTH
+                && shortKey.startsWith("a".repeat(WorldKey.MAX_LENGTH))
+                && shortKey.charAt(WorldKey.MAX_LENGTH) == '-');
+
+        check("单机用存档名", WorldKey.describe("我的存档", null).equals("sp:我的存档"));
+        check("联机用服务器地址", WorldKey.describe(null, "MC.AcMax.icu").equals("mp:mc.acmax.icu"));
+        check("都没有时兜底", WorldKey.describe("", "  ").equals("world"));
+        check("单机优先于服务器地址", WorldKey.describe("存档A", "1.2.3.4:25565").equals("sp:存档A"));
+    }
+    // ------------------------------------------------------------------
+    // 配置面板（MaLiLib 的 GuiConfigsBase）
+    // ------------------------------------------------------------------
+
+    private static final String[] CONFIG_HOTKEYS = {"openKey", "openConfigs", "regionKey"};
+
+    private static final String[] CONFIG_HUD_OPTIONS = {
+            "hudEnabled", "countCarried", "hudOnlyMyClaims", "hudClaimsFirst",
+            "hudShowIcons", "hudShowBar",
+            "hudRows", "hudScale", "hudAnchor", "hudMarginX", "hudMarginY"};
+
+    private static void checkConfigPanel() {
+        // 1) 语言键：面板每一项都要有名字和说明，否则界面会显示成原始 key
+        try (InputStream in = VerifyMod.class.getClassLoader()
+                .getResourceAsStream("assets/material_stockpile/lang/zh_cn.json")) {
+            check("中文语言文件已打包", in != null);
+            if (in != null) {
+                var lang = com.google.gson.JsonParser
+                        .parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+                int missing = 0;
+                for (String name : CONFIG_HOTKEYS) {
+                    if (!lang.has("material_stockpile.config.hotkeys.name." + name)) {
+                        missing++;
+                    }
+                    if (!lang.has("material_stockpile.config.hotkeys.comment." + name)) {
+                        missing++;
+                    }
+                }
+                for (String name : CONFIG_HUD_OPTIONS) {
+                    if (!lang.has("material_stockpile.config.hud.name." + name)) {
+                        missing++;
+                    }
+                    if (!lang.has("material_stockpile.config.hud.comment." + name)) {
+                        missing++;
+                    }
+                }
+                check("配置项的名字和说明都有翻译", missing == 0);
+                check("面板标题与分组有翻译",
+                        lang.has("material_stockpile.gui.configs.title")
+                                && lang.has("material_stockpile.gui.configs")
+                                && lang.has("material_stockpile.gui.configs.section.hotkeys")
+                                && lang.has("material_stockpile.gui.configs.section.hud"));
+            }
+        } catch (Throwable t) {
+            check("语言键检查未抛异常", false);
+            print("        " + t);
+        }
+
+        // 2) 面板类本身（只加载不初始化）
+        try {
+            Class<?> gui = Class.forName("cn.materialstockpile.client.GuiStockpileConfigs", false,
+                    VerifyMod.class.getClassLoader());
+            check("配置面板继承 MaLiLib 的 GuiConfigsBase",
+                    fi.dy.masa.malilib.gui.GuiConfigsBase.class.isAssignableFrom(gui));
+            check("面板构造器接收父界面",
+                    gui.getConstructor(net.minecraft.client.gui.screens.Screen.class) != null);
+        } catch (Throwable t) {
+            check("配置面板类检查未抛异常", false);
+            print("        " + t);
+        }
+
+        // 3) 配置项对象：ConfigBase 的静态初始化要 FabricLoader 环境，离线跑不了
+        try {
+            Class<?> configs = Class.forName("cn.materialstockpile.client.StockpileConfigs", true,
+                    VerifyMod.class.getClassLoader());
+            check("快捷键配置项存在", configs.getField("OPEN_KEY") != null
+                    && configs.getField("REGION_KEY") != null);
+            Object hudOptions = configs.getField("HUD_OPTIONS").get(null);
+            check("HUD 配置项数量 = " + CONFIG_HUD_OPTIONS.length,
+                    hudOptions instanceof java.util.List<?> list && list.size() == CONFIG_HUD_OPTIONS.length);
+        } catch (Throwable t) {
+            print("[SKIP] 配置项对象需要 MaLiLib 运行时环境（离线没有 FabricLoader）："
+                    + t.getClass().getSimpleName());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Mixin 注入点（Mixin 的注解是 CLASS retention，只能读字节码）
+    // ------------------------------------------------------------------
+
+    private static void checkMixinWiring() {
+        try {
+            checkMixin("cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class",
+                    "fi.dy.masa.malilib.gui.GuiBase",
+                    Map.of("initGui", "HEAD", "extractRenderState", "HEAD"));
+            checkMixin("cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class",
+                    "fi.dy.masa.litematica.gui.GuiPlacementConfiguration",
+                    Map.of("initGui", "RETURN"));
+
+            // 两个目标类上的关键成员，确认我们注入/调用的东西这一版还在
+            Class<?> guiBase = Class.forName("fi.dy.masa.malilib.gui.GuiBase", false,
+                    VerifyMod.class.getClassLoader());
+            check("GuiBase 有 initGui()", guiBase.getDeclaredMethod("initGui") != null);
+            check("GuiBase 有 extractRenderState(GuiGraphicsExtractor,int,int,float)",
+                    guiBase.getDeclaredMethod("extractRenderState",
+                            Class.forName("net.minecraft.client.gui.GuiGraphicsExtractor"), int.class, int.class,
+                            float.class) != null);
+            java.lang.reflect.Field buttons = guiBase.getDeclaredField("buttons");
+            check("GuiBase.buttons 仍是 private final List",
+                    java.lang.reflect.Modifier.isPrivate(buttons.getModifiers())
+                            && java.lang.reflect.Modifier.isFinal(buttons.getModifiers())
+                            && java.util.List.class.isAssignableFrom(buttons.getType()));
+            check("GuiBase 提供 addButton",
+                    guiBase.getMethod("addButton",
+                            fi.dy.masa.malilib.gui.button.ButtonBase.class,
+                            fi.dy.masa.malilib.gui.button.IButtonActionListener.class) != null);
+            check("GuiBase 提供 getScreenWidth", guiBase.getMethod("getScreenWidth") != null);
+
+            check("ButtonBase 可以改 x（右侧按钮右移用）",
+                    fi.dy.masa.malilib.gui.button.ButtonBase.class.getMethod("setX", int.class) != null);
+
+            Class<?> mainMenu = Class.forName("fi.dy.masa.litematica.gui.GuiMainMenu", false,
+                    VerifyMod.class.getClassLoader());
+            check("GuiMainMenu 有 initGui()", mainMenu.getDeclaredMethod("initGui") != null);
+            Class<?> buttonType = Class.forName(
+                    "fi.dy.masa.litematica.gui.GuiMainMenu$ButtonListenerChangeMenu$ButtonType", false,
+                    VerifyMod.class.getClassLoader());
+            check("ButtonType 有 getDisplayName()（复刻列宽公式要用）",
+                    buttonType.getMethod("getDisplayName") != null);
+
+            Class<?> placementConfig = Class.forName("fi.dy.masa.litematica.gui.GuiPlacementConfiguration", false,
+                    VerifyMod.class.getClassLoader());
+            check("GuiPlacementConfiguration 有 initGui()",
+                    placementConfig.getDeclaredMethod("initGui") != null);
+            check("placement 字段仍公开且是 SchematicPlacement",
+                    "fi.dy.masa.litematica.schematic.placement.SchematicPlacement"
+                            .equals(placementConfig.getField("placement").getType().getName()));
+            check("SchematicPlacement 有 getHashId()",
+                    fi.dy.masa.litematica.schematic.placement.SchematicPlacement.class
+                            .getMethod("getHashId").getReturnType() == java.util.UUID.class);
+
+            check("mixin 插件类可加载",
+                    Class.forName("cn.materialstockpile.mixin.StockpileMixinPlugin", false,
+                            VerifyMod.class.getClassLoader()) != null);
+
+            try (InputStream in = VerifyMod.class.getClassLoader()
+                    .getResourceAsStream("material_stockpile.litematica.mixins.json")) {
+                check("mixin 配置已打进包里", in != null);
+                if (in != null) {
+                    com.google.gson.JsonObject config = com.google.gson.JsonParser
+                            .parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+                    check("mixin 包名正确", "cn.materialstockpile.mixin".equals(config.get("package").getAsString()));
+                    check("mixin 插件已登记",
+                            "cn.materialstockpile.mixin.StockpileMixinPlugin".equals(config.get("plugin").getAsString()));
+                    String clientMixins = config.getAsJsonArray("client").toString();
+                    check("主菜单布局 mixin 挂在 client 列表", clientMixins.contains("MixinGuiMainMenuLayout"));
+                    check("投影配置菜单 mixin 挂在 client 列表",
+                            clientMixins.contains("MixinGuiPlacementConfiguration"));
+                    check("mixin 失败时不硬崩（required=false）", !config.get("required").getAsBoolean());
+                }
+            }
+        } catch (Throwable t) {
+            check("Mixin 连线检查未抛异常", false);
+            print("        " + t);
+        }
+    }
+
+    /** 读一个 mixin 类的字节码，核对 @Mixin 目标和每个 @Inject 的 (方法, 注入点)。 */
+    private static void checkMixin(String resource, String expectedTarget, Map<String, String> expectedInjections) {
+        byte[] bytes;
+        try (InputStream in = VerifyMod.class.getClassLoader().getResourceAsStream(resource)) {
+            check(resource + " 已打进包里", in != null);
+            if (in == null) {
+                return;
+            }
+            bytes = in.readAllBytes();
+        } catch (Throwable t) {
+            check(resource + " 读取失败", false);
+            return;
+        }
+
+        String[] target = new String[1];
+        Map<String, String> found = new HashMap<>();
+        new org.objectweb.asm.ClassReader(bytes).accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+            @Override
+            public org.objectweb.asm.AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                if (!"Lorg/spongepowered/asm/mixin/Mixin;".equals(descriptor)) {
+                    return null;
+                }
+                return new org.objectweb.asm.AnnotationVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                    @Override
+                    public org.objectweb.asm.AnnotationVisitor visitArray(String name) {
+                        return new org.objectweb.asm.AnnotationVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                            @Override
+                            public void visit(String memberName, Object value) {
+                                if (value instanceof org.objectweb.asm.Type type) {
+                                    target[0] = type.getClassName();
+                                } else if (value instanceof String text) {
+                                    target[0] = text;
+                                }
+                            }
+                        };
+                    }
+                };
+            }
+
+            @Override
+            public org.objectweb.asm.MethodVisitor visitMethod(int access, String name, String descriptor,
+                                                               String signature, String[] exceptions) {
+                return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                    @Override
+                    public org.objectweb.asm.AnnotationVisitor visitAnnotation(String d, boolean visible) {
+                        if (!"Lorg/spongepowered/asm/mixin/injection/Inject;".equals(d)) {
+                            return null;
+                        }
+                        String[] method = new String[1];
+                        String[] at = new String[1];
+                        return new org.objectweb.asm.AnnotationVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                            @Override
+                            public org.objectweb.asm.AnnotationVisitor visitArray(String aname) {
+                                if ("method".equals(aname)) {
+                                    return new org.objectweb.asm.AnnotationVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                                        @Override
+                                        public void visit(String ignored, Object value) {
+                                            method[0] = String.valueOf(value);
+                                        }
+                                    };
+                                }
+                                if ("at".equals(aname)) {
+                                    return new org.objectweb.asm.AnnotationVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                                        @Override
+                                        public org.objectweb.asm.AnnotationVisitor visitAnnotation(String n, String dd) {
+                                            return new org.objectweb.asm.AnnotationVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                                                @Override
+                                                public void visit(String key, Object value) {
+                                                    if ("value".equals(key)) {
+                                                        at[0] = String.valueOf(value);
+                                                    }
+                                                }
+                                            };
+                                        }
+                                    };
+                                }
+                                return null;
+                            }
+
+                            @Override
+                            public void visitEnd() {
+                                if (method[0] != null) {
+                                    found.put(method[0], at[0]);
+                                }
+                            }
+                        };
+                    }
+                };
+            }
+        }, 0);
+
+        check(resource + " 的 @Mixin 指向 " + expectedTarget, expectedTarget.equals(target[0]));
+        for (Map.Entry<String, String> entry : expectedInjections.entrySet()) {
+            check(resource + " 注入 " + entry.getKey() + " @" + entry.getValue(),
+                    entry.getValue().equals(found.get(entry.getKey())));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 报文编解码
+    // ------------------------------------------------------------------
+
+    private static void checkCodec() {
+        Map<String, Integer> needs = new LinkedHashMap<>();
+        needs.put("minecraft:stone", 12000);
+        needs.put("minecraft:glass", 64);
+        String taskJson = ClientOps.task("task-1", "塔", "塔.litematic", needs);
+
+        FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
+        Payloads.C2S_CODEC.encode(buffer, new Payloads.ClientMessage(taskJson));
+        Payloads.ClientMessage decoded = Payloads.C2S_CODEC.decode(buffer);
+        check("上行报文 编码/解码 一致", taskJson.equals(decoded.json()));
+
+        Board board = new Board();
+        board.id = "task-1";
+        board.name = "塔";
+        board.rows.add(new Board.Row("minecraft:stone", 12000, 3000,
+                List.of(new Board.Claim("Steve", 2000))));
+        String boardJson = board.toJson();
+        FriendlyByteBuf buffer2 = new FriendlyByteBuf(Unpooled.buffer());
+        Payloads.S2C_CODEC.encode(buffer2, new Payloads.BoardMessage(boardJson));
+        Payloads.BoardMessage decodedBoard = Payloads.S2C_CODEC.decode(buffer2);
+        check("下行报文 编码/解码 一致", boardJson.equals(decodedBoard.json()));
+
+        String catalogueJson = new StockpileState().catalogue().toJson();
+        check("空任务目录也能编成报文", catalogueJson.contains("\"kind\":\"tasks\""));
+
+        String tooLong = "x".repeat(Payloads.MAX_JSON + 5000);
+        FriendlyByteBuf buffer3 = new FriendlyByteBuf(Unpooled.buffer());
+        Payloads.C2S_CODEC.encode(buffer3, new Payloads.ClientMessage(tooLong));
+        Payloads.ClientMessage clamped = Payloads.C2S_CODEC.decode(buffer3);
+        check("超长报文被截断而不是抛异常", clamped.json().length() == Payloads.MAX_JSON);
+
+        Map<String, Integer> many = new LinkedHashMap<>();
+        for (int i = 0; i < 3000; i++) {
+            many.put("minecraft:material_" + i, 1000 - i);
+        }
+        String bigTask = ClientOps.task("big", "超大投影", "big.litematic", many);
+        check("超大任务被裁剪到报文上限内", bigTask.length() < Payloads.MAX_JSON);
+        check("裁剪时优先保留需求量大的", bigTask.contains("minecraft:material_0"));
+    }
+
+    // ------------------------------------------------------------------
+    // 工具
+    // ------------------------------------------------------------------
+
+    private static ItemStack shulkerOf(ItemStack... contents) {
+        ItemStack box = new ItemStack(Items.SHULKER_BOX);
+        box.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(new ArrayList<>(List.of(contents))));
+        return box;
+    }
+
+    private static ItemStack bundleOf(ItemStack... contents) {
+        List<ItemStackTemplate> templates = new ArrayList<>();
+        for (ItemStack stack : contents) {
+            templates.add(ItemStackTemplate.fromNonEmptyStack(stack));
+        }
+        ItemStack bundle = new ItemStack(Items.BUNDLE);
+        bundle.set(DataComponents.BUNDLE_CONTENTS, new BundleContents(templates));
+        return bundle;
+    }
+
+    private static final class StubContainer implements Container {
+        private final NonNullList<ItemStack> items;
+
+        private StubContainer(ItemStack... stacks) {
+            this.items = NonNullList.withSize(Math.max(1, stacks.length), ItemStack.EMPTY);
+            for (int i = 0; i < stacks.length; i++) {
+                this.items.set(i, stacks[i]);
+            }
+        }
+
+        @Override
+        public int getContainerSize() {
+            return this.items.size();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            for (ItemStack stack : this.items) {
+                if (!stack.isEmpty()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public ItemStack getItem(int slot) {
+            return this.items.get(slot);
+        }
+
+        @Override
+        public ItemStack removeItem(int slot, int amount) {
+            ItemStack stack = this.items.get(slot);
+            if (stack.isEmpty()) {
+                return ItemStack.EMPTY;
+            }
+            ItemStack taken = stack.split(amount);
+            this.items.set(slot, stack.isEmpty() ? ItemStack.EMPTY : stack);
+            return taken;
+        }
+
+        @Override
+        public ItemStack removeItemNoUpdate(int slot) {
+            ItemStack stack = this.items.get(slot);
+            this.items.set(slot, ItemStack.EMPTY);
+            return stack;
+        }
+
+        @Override
+        public void setItem(int slot, ItemStack stack) {
+            this.items.set(slot, stack);
+        }
+
+        @Override
+        public void setChanged() {
+        }
+
+        @Override
+        public boolean stillValid(Player player) {
+            return true;
+        }
+
+        @Override
+        public void clearContent() {
+            this.items.clear();
+        }
+    }
+
+    private static void check(String name, boolean ok) {
+        if (ok) {
+            passed++;
+            print("[PASS] " + name);
+        } else {
+            failed++;
+            print("[FAIL] " + name);
+        }
+    }
+
+    private static void print(String line) {
+        OUT.println(line);
+    }
+}

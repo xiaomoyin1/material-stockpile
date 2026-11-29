@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "material_stockpile",
+  "version": "2.24.0",
+  "name": "投影备货板",
+  "description": "按投影文件算材料需求，用选区框一片箱子当共享仓库，服务端自动清点，全员 HUD 实时看还差多少。",
+  "authors": ["dsh"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["cn.materialstockpile.MaterialStockpile"],
+    "client": ["cn.materialstockpile.client.MaterialStockpileClient"]
+  },
+  "mixins": [
+    {
+      "config": "material_stockpile.litematica.mixins.json",
+      "environment": "client"
+    },
+    {
+      "config": "material_stockpile.quickcraft.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~26.2-",
+    "java": ">=25",
+    "fabric-networking-api-v1": ">=6.3.0",
+    "fabric-lifecycle-events-v1": ">=4.0.0"
+  },
+  "suggests": {
+    "litematica": ">=0.28.3",
+    "malilib": ">=0.29.2",
+    "fabric-rendering-v1": ">=25.0.0"
+  }
+}

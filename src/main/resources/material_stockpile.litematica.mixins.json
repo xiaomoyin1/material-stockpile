@@ -1,0 +1,14 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "cn.materialstockpile.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "cn.materialstockpile.mixin.StockpileMixinPlugin",
+  "client": [
+    "MixinGuiMainMenuLayout",
+    "MixinGuiPlacementConfiguration"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
