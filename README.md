@@ -27,10 +27,25 @@
 
 ## 装法
 
+### 前置 mod 清单
+
+| 装哪边 | mod | 版本（本机实测） | 下载 |
+| --- | --- | --- | --- |
+| 客户端 | Fabric Loader | 0.20.1 | https://fabricmc.net/use/installer/ |
+| 客户端 + 服务端 | Fabric API | 0.161.0+26.2 | https://modrinth.com/mod/fabric-api |
+| 客户端 | MaLiLib | 0.29.3 | https://modrinth.com/mod/malilib |
+| 客户端 | Litematica | 0.28.4 | https://modrinth.com/mod/litematica |
+| 客户端（可选） | QuickCraft | 1.0.5 | 作者发布页（本模组只做联动，不强制） |
+
+> 前置 mod 请到作者的原发布页下载（上面给的是官方链接），本仓库**不再二次分发**它们的 jar，
+> 避免版本错配和授权问题。装完客户端进游戏，`mods` 列表里能看到 Litematica / MaLiLib / Fabric API 即可。
+
+---
+
 | 放哪 | 路径 | 需要的文件 |
 | --- | --- | --- |
-| 客户端 | `F:\我的世界\versions\26.2-Fabric 0.20.1\mods\` | `material_stockpile-2.38.0+mc26.2.jar` + 上面那几个前置 |
-| 服务端 | 服务器目录 `mods\` | `material_stockpile-2.38.0+mc26.2.jar` + `fabric-api`（或至少 `fabric-networking-api-v1`、`fabric-lifecycle-events-v1` 两个模块） |
+| 客户端 | `F:\我的世界\versions\26.2-Fabric 0.20.1\mods\` | `material_stockpile-2.42.0+mc26.2.jar` + 上面那几个前置 |
+| 服务端 | 服务器目录 `mods\` | `material_stockpile-2.42.0+mc26.2.jar` + `fabric-api`（或至少 `fabric-networking-api-v1`、`fabric-lifecycle-events-v1` 两个模块） |
 
 服务端进游戏后 `logs/latest.log` 里能看到 `[备货板] 已加载`；第一次跑会在
 存档目录生成 `material_stockpile.json`，在 `config/` 生成 `material_stockpile-server.json`。
