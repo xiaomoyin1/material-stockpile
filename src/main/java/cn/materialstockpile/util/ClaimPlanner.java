@@ -20,14 +20,14 @@ public final class ClaimPlanner {
     private ClaimPlanner() {
     }
 
-    /** 每种材料我最多还能认领多少（需求 - 别人已认领的）。 */
+    /** 每种材料我最多还能认领多少（缺口 - 别人已认领的，不缩减已有认领）。 */
     public static int allowedFor(Board.Row row, String me) {
         if (row == null) {
             return 0;
         }
         int mine = row.claimBy(me);
         int others = row.claimTotal() - mine;
-        return Math.max(0, row.need() - others);
+        return Math.max(mine, row.missing() - others);
     }
 
     /** 每项加 {@code delta}（不超过各自上限），返回「需要提交的变化」。 */

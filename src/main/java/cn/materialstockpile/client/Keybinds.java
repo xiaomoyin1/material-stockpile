@@ -14,7 +14,7 @@ import net.minecraft.network.chat.Component;
 /**
  * 两个快捷键：
  * <ul>
- *   <li>{@code openKey}（默认 F9）——打开备货板界面；</li>
+ *   <li>{@code openKey}（默认 M + Z）——打开备货板界面；</li>
  *   <li>{@code regionKey}（默认 F8）——把 Litematica 当前选区设成「当前选中任务」的仓库，
  *       不用开界面，框完直接按。</li>
  * </ul>
@@ -169,7 +169,7 @@ public final class Keybinds {
 
             String taskId = BoardCache.selectedId();
             if (taskId == null || taskId.isBlank()) {
-                message("先在备货板里选一份任务（F9 打开），再按这个键框仓库");
+                message("先在备货板里选一份任务（按 " + displayKey() + " 打开），再按这个键框仓库");
                 return true;
             }
 

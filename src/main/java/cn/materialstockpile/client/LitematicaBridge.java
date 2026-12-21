@@ -60,12 +60,9 @@ public final class LitematicaBridge {
         }
         try {
             SchematicPlacement placement = DataManager.getSchematicPlacementManager().getSelectedSchematicPlacement();
-            MaterialListBase list = DataManager.getMaterialList();
+            MaterialListBase list = placement == null ? DataManager.getMaterialList() : placement.getMaterialList();
             if (list == null) {
-                if (placement == null) {
-                    return Outcome.error("没有可用的投影：先在 Litematica 里选中一个投影，或打开一次它的材料列表。");
-                }
-                list = placement.getMaterialList();
+                return Outcome.error("没有可用的投影：先在 Litematica 里选中一个投影，或打开一次它的材料列表。");
             }
             return taskFrom(list, placement);
         } catch (Throwable t) {
@@ -117,7 +114,7 @@ public final class LitematicaBridge {
             Map<String, Integer> fillNeeds = new java.util.LinkedHashMap<>();
             if (ClientConfig.get().countContainerContents) {
                 collectContainerContents(schematic, schematic.getAreas().keySet(),
-                        fillNeeds, fillSamples);
+                        directory.resolve(fileName), fillNeeds, fillSamples);
             }
             if (needs.isEmpty()) {
                 return Outcome.error("这个投影里没有方块（或者只有空气）。");
@@ -173,7 +170,7 @@ public final class LitematicaBridge {
                     return false;
                 }
                 Outcome outcome = buildTaskFromFile(file.getParent(), file.getFileName().toString());
-                return outcome != null && !outcome.failed();
+                return sendRebuild(outcome, id);
             }
             SchematicPlacement placement = DataManager.getSchematicPlacementManager()
                     .getSelectedSchematicPlacement();
@@ -181,10 +178,20 @@ public final class LitematicaBridge {
                 return false;
             }
             Outcome outcome = buildTaskFor(placement);
-            return outcome != null && !outcome.failed();
+            return sendRebuild(outcome, id);
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    private static boolean sendRebuild(Outcome outcome, String id) {
+        if (outcome == null || outcome.failed() || !id.equals(outcome.taskId())) return false;
+        // 查看空页不应覆盖另一位玩家维护的建筑材料及分工。只补全空的填充物列表。
+        var root = com.google.gson.JsonParser.parseString(outcome.json()).getAsJsonObject();
+        if (root.getAsJsonArray("fill").isEmpty()) return false;
+        root.addProperty("op", ClientOps.ADD_FILL);
+        root.remove("items");
+        return NetRoute.send(root.toString());
     }
 
     private static java.nio.file.Path findSchematicFile(String taskId) {
@@ -209,25 +216,26 @@ public final class LitematicaBridge {
     }
 
     /** 统计投影里所有容器的内容物（箱子/木桶/潜影盒/漏斗…）。 */
-    /** 统计投影里所有容器的内容物（箱子 / 木桶 / 潜影盒 / 漏斗…）。 */
-    public static Map<String, Integer> collectContainerContents(LitematicaSchematic schematic,
-                                                                java.util.Collection<String> regions) {
-        Map<String, Integer> items = new java.util.LinkedHashMap<>();
-        collectContainerContents(schematic, regions, items, null);
-        return items;
-    }
-
-    /** 同上，顺便收集「装了东西的潜影盒」的样本 NBT（{@code samples} 可以为 null）。 */
+    /**
+     * 统计投影里所有容器的内容物（箱子 / 木桶 / 潜影盒 / 漏斗…）。
+     *
+     * <p>26.2 的方块实体表返回 {@code CompoundTag}，直接读；26.3 换成了 MaLiLib 的
+     * {@code CompoundData}，拿不到 {@code CompoundTag} 时退回「直接读原理图文件」。
+     *
+     * @param file 原理图文件，可以为 null（内存里的投影没有文件）
+     */
     public static void collectContainerContents(LitematicaSchematic schematic,
                                                 java.util.Collection<String> regions,
+                                                java.nio.file.Path file,
                                                 Map<String, Integer> items,
                                                 Map<String, net.minecraft.nbt.CompoundTag> samples) {
         if (schematic == null || regions == null || regions.isEmpty() || items == null) {
             return;
         }
+        int before = items.size();
         try {
             for (String region : regions) {
-                Map<net.minecraft.core.BlockPos, net.minecraft.nbt.CompoundTag> entities;
+                Map<?, ?> entities;
                 try {
                     entities = schematic.getBlockEntityMapForRegion(region);
                 } catch (Throwable ignored) {
@@ -236,15 +244,44 @@ public final class LitematicaBridge {
                 if (entities == null || entities.isEmpty()) {
                     continue;
                 }
-                for (net.minecraft.nbt.CompoundTag tag : entities.values()) {
-                    cn.materialstockpile.util.ContainerNeeds.countBlockEntity(tag, items, samples);
+                for (Object value : entities.values()) {
+                    if (value instanceof net.minecraft.nbt.CompoundTag tag) {
+                        cn.materialstockpile.util.ContainerNeeds.countBlockEntity(tag, items, samples);
+                    }
                 }
             }
         } catch (Throwable t) {
-            cn.materialstockpile.MaterialStockpile.LOGGER.warn("[备货板] 统计容器填充物失败", t);
+            cn.materialstockpile.MaterialStockpile.LOGGER.warn("[备货板] 读投影方块实体失败", t);
+        }
+        if (items.size() != before || file == null) {
+            return;
+        }
+        // 26.3：方块实体表不是 CompoundTag 了，直接读文件（格式跨版本稳定）
+        try {
+            net.minecraft.nbt.CompoundTag root = net.minecraft.nbt.NbtIo.readCompressed(
+                    file, net.minecraft.nbt.NbtAccounter.unlimitedHeap());
+            net.minecraft.nbt.CompoundTag regionsTag = root.getCompoundOrEmpty("Regions");
+            for (String regionName : regionsTag.keySet()) {
+                net.minecraft.nbt.CompoundTag region = regionsTag.getCompoundOrEmpty(regionName);
+                net.minecraft.nbt.ListTag tiles = region.getListOrEmpty("TileEntities");
+                for (int i = 0; i < tiles.size(); i++) {
+                    if (tiles.get(i) instanceof net.minecraft.nbt.CompoundTag entry) {
+                        cn.materialstockpile.util.ContainerNeeds.countBlockEntity(entry, items, samples);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            cn.materialstockpile.MaterialStockpile.LOGGER.warn("[备货板] 读原理图文件里的容器失败", t);
         }
     }
 
+    /** 只要数量、不要样本时的入口。 */
+    public static Map<String, Integer> collectContainerContents(LitematicaSchematic schematic,
+                                                                java.util.Collection<String> regions) {
+        Map<String, Integer> items = new java.util.LinkedHashMap<>();
+        collectContainerContents(schematic, regions, null, items, null);
+        return items;
+    }
 
     private static String relativeToSchematics(java.nio.file.Path file) {
         try {
@@ -274,14 +311,17 @@ public final class LitematicaBridge {
             return Outcome.error("材料列表还是空的：在 Litematica 里打开一次「材料列表」让它算完，再点这个按钮。");
         }
 
-        Map<String, Integer> needs = needsFromEntries(entries, Math.max(1, list.getMultiplier()));
+        // 上行发送单份清单，服务端只在导入时应用一次倍数。
+        int multiplier = Math.max(1, list.getMultiplier());
+        Map<String, Integer> needs = needsFromEntries(entries, 1);
         // 容器填充物单独一份：和建筑材料分开认领、分开算缺口（顺便留样本 NBT 给图标）
         Map<String, net.minecraft.nbt.CompoundTag> fillSamples = new java.util.LinkedHashMap<>();
         Map<String, Integer> fillNeeds = new java.util.LinkedHashMap<>();
         if (ClientConfig.get().countContainerContents && placement != null
                 && placement.getSchematic() != null) {
             collectContainerContents(placement.getSchematic(),
-                    placement.getSchematic().getAreas().keySet(), fillNeeds, fillSamples);
+                    placement.getSchematic().getAreas().keySet(),
+                    placement.getSchematicFile(), fillNeeds, fillSamples);
         }
         String taskId = placement != null && placement.getHashId() != null
                 ? placement.getHashId().toString()
@@ -294,7 +334,7 @@ public final class LitematicaBridge {
                     : "当前投影";
         }
         return Outcome.ok(ClientOps.task(taskId, name, schematicFileName(placement), needs,
-                fillNeeds, fillSamples, taskBudget()), taskId);
+                fillNeeds, fillSamples, taskBudget(), multiplier), taskId);
     }
 
     /** 投影放置对应的原理图文件名；内存里建的投影没有文件，返回空串。 */
@@ -347,7 +387,7 @@ public final class LitematicaBridge {
      * 把 Litematica 当前选区（框选的一片箱子）做成某份任务的仓库区域报文。
      * 选区有多个子区域时取它们的并集。
      */
-    /** 材料表按服务端报文上限截断（只走网络）。 */
+    /** 给网络层预留少量余量。 */
     private static int taskBudget() {
         return Payloads.MAX_JSON - 512;
     }

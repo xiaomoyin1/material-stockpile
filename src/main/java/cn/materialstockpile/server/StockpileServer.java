@@ -85,15 +85,14 @@ public final class StockpileServer {
 
         StockpileScanner.tick(srv, STATE);
 
-        boolean dirty = false;
-        for (TaskData task : STATE.tasks.values()) {
-            if (task.dirty) {
-                task.dirty = false;
-                dirty = true;
+        // 间隔内发生的变化保留到下次广播，所有玩家共用同一任务的序列化结果。
+        if (System.currentTimeMillis() - lastBroadcastMillis >= BROADCAST_THROTTLE_MILLIS) {
+            for (TaskData task : STATE.tasks.values()) {
+                if (task.dirty) {
+                    broadcastAll();
+                    break;
+                }
             }
-        }
-        if (dirty && System.currentTimeMillis() - lastBroadcastMillis >= BROADCAST_THROTTLE_MILLIS) {
-            broadcastAll();
         }
     }
 
@@ -126,6 +125,8 @@ public final class StockpileServer {
                     sendBoard(player);
                 }
                 case ClientOps.TASK -> applyTask(root, player);
+                case ClientOps.MULTIPLIER -> applyMultiplier(id, root, player);
+                case ClientOps.ADD_FILL -> addFill(id, root, player);
                 case ClientOps.REGION -> applyRegion(id, root, player);
                 case ClientOps.SELECT -> applySelect(id, player);
                 case ClientOps.DELETE -> applyDelete(id, player);
@@ -141,6 +142,53 @@ public final class StockpileServer {
         }
     }
 
+    private static void addFill(String id, JsonObject root, ServerPlayer player) {
+        TaskData task = STATE.task(id);
+        if (task == null || !task.fillRequired.isEmpty() || !ServerConfig.canEdit(player)) return;
+        JsonArray items = root.getAsJsonArray("fill");
+        if (items == null || items.isEmpty() || items.size() > TaskData.MAX_ITEMS) return;
+        Map<String, Integer> fill = new HashMap<>();
+        parseNeeds(items, fill, new LinkedHashSet<>());
+        if (fill.isEmpty()) return;
+        for (int count : fill.values()) {
+            if ((long) count * task.multiplier() > TaskData.MAX_NEED) {
+                reply(player, "§c当前倍数下填充物超过单项上限，未更改任务。");
+                return;
+            }
+        }
+        fill.forEach((key, count) -> task.fillRequired.put(key, count * task.multiplier()));
+        readSamples(root, task);
+        task.version++;
+        task.editor = nameOf(player);
+        task.invalidateScan();
+        STATE.save(server);
+        broadcastAll();
+    }
+
+    private static void applyMultiplier(String id, JsonObject root, ServerPlayer player) {
+        if (!ServerConfig.canEdit(player)) {
+            reply(player, "§c你没有权限修改备货倍数。");
+            return;
+        }
+        TaskData task = STATE.task(id);
+        if (task == null) {
+            reply(player, "§c任务不存在，请重新选择。");
+            return;
+        }
+        int factor = ClientOps.parseMultiplier(stringOr(root, "multiplier", ""));
+        String error = task.setMultiplier(factor);
+        if (error != null) {
+            reply(player, "§c" + error);
+            return;
+        }
+        task.editor = nameOf(player);
+        STATE.save(server);
+        broadcastAll();
+        reply(player, "§a已设置「" + task.name + "」×" + factor
+                + "，建筑材料 " + ItemIds.count(task.requiredTotal()) + " 个，填充物 "
+                + ItemIds.count(task.requiredTotal(TaskData.LIST_FILL)) + " 个。");
+    }
+
     private static void applyTask(JsonObject root, ServerPlayer player) {
         if (!ServerConfig.canEdit(player)) {
             reply(player, "§c你没有权限改备货任务（服务端 config/material_stockpile-server.json）。");
@@ -151,6 +199,12 @@ public final class StockpileServer {
             return;
         }
 
+        if (root.getAsJsonArray("items").size() > TaskData.MAX_ITEMS
+                || (root.has("fill") && root.get("fill").isJsonArray()
+                && root.getAsJsonArray("fill").size() > TaskData.MAX_ITEMS)) {
+            reply(player, "§c材料种类超过单表上限 " + TaskData.MAX_ITEMS + "，没有修改任务。");
+            return;
+        }
         Map<String, Integer> needs = new HashMap<>();
         Set<String> unknown = new LinkedHashSet<>();
         parseNeeds(root.getAsJsonArray("items"), needs, unknown);
@@ -166,33 +220,22 @@ public final class StockpileServer {
             return;
         }
 
-        TaskData task = STATE.ensureTask(stringOr(root, "id", ""));
-        task.required.clear();
-        task.required.putAll(needs);
-        task.fillRequired.clear();
-        task.fillRequired.putAll(fillNeeds);
-        // 填充物样本（只有装了东西的潜影盒才有），用来画带内容物的图标
-        task.fillSamples.clear();
-        if (root.has("fillSamples") && root.get("fillSamples").isJsonObject()) {
-            int sampleBudget = 12000;
-            int sampleUsed = 0;
-            for (Map.Entry<String, JsonElement> entry
-                    : root.getAsJsonObject("fillSamples").entrySet()) {
-                if (!task.fillRequired.containsKey(entry.getKey())) {
-                    continue;
-                }
-                try {
-                    String snbt = entry.getValue().getAsString();
-                    if (snbt.length() > 16000 || sampleUsed + snbt.length() > sampleBudget) {
-                        continue;
-                    }
-                    sampleUsed += snbt.length();
-                    task.fillSamples.put(entry.getKey(), snbt);
-                } catch (Throwable ignored) {
-                    // 坏样本丢掉
-                }
-            }
+        String id = stringOr(root, "id", "").trim();
+        if (id.length() > 64) {
+            reply(player, "§c投影标识过长。");
+            return;
         }
+        int suggested = ClientOps.parseMultiplier(stringOr(root, "multiplier", "1"));
+        TaskData task = STATE.task(id);
+        boolean creating = task == null;
+        if (creating) task = new TaskData();
+        String error = task.importNeeds(needs, fillNeeds, suggested);
+        if (error != null) {
+            reply(player, "§c" + error);
+            return;
+        }
+        if (creating) STATE.addTask(id, task);
+        readSamples(root, task);
         task.name = stringOr(root, "name", "");
         if (task.name.length() > 64) {
             task.name = task.name.substring(0, 64);
@@ -202,24 +245,18 @@ public final class StockpileServer {
             task.fileName = task.fileName.substring(0, 96);
         }
         task.editor = nameOf(player);
-        task.version++;
-        task.invalidateScan();
-        task.claims.keySet().removeIf(itemId -> !task.required.containsKey(itemId));
-        task.fillClaims.keySet().removeIf(itemId -> !task.fillRequired.containsKey(itemId));
-        task.fillIgnored.removeIf(itemId -> !task.fillRequired.containsKey(itemId));
 
         // 提交者自动切换到这份任务，省一次点击
         STATE.select(nameOf(player), task.id);
         STATE.save(server);
         broadcastAll();
-        sendBoard(player);
 
         String suffix = unknown.isEmpty() ? "" : "，忽略了 " + unknown.size() + " 个本服不存在的物品";
         String fillPart = task.fillRequired.isEmpty() ? ""
-                : String.format("（其中填充物 %d 种 / %s 个）", task.fillRequired.size(),
+                : String.format("（另有填充物 %d 种 / %s 个）", task.fillRequired.size(),
                 ItemIds.count(task.requiredTotal(TaskData.LIST_FILL)));
-        reply(player, String.format("§a已保存任务：§f%s§a，%d 种材料，共 %s 个%s%s。",
-                task.name.isBlank() ? "未命名投影" : task.name,
+        reply(player, String.format("§a已保存任务：§f%s ×%d§a，%d 种材料，共 %s 个%s%s。",
+                task.name.isBlank() ? "未命名投影" : task.name, task.multiplier(),
                 task.requiredCount(), ItemIds.count(task.requiredTotal()), suffix, fillPart));
     }
 
@@ -250,10 +287,34 @@ public final class StockpileServer {
                 unknown.add(itemId);
                 continue;
             }
-            int capped = Math.min(need, TaskData.MAX_NEED);
-            out.merge(itemId, capped, (a, b) -> Math.min(a + b, TaskData.MAX_NEED));
+            out.merge(itemId, need, (a, b) -> (int) Math.min((long) a + b, Integer.MAX_VALUE));
             if (out.size() >= TaskData.MAX_ITEMS) {
                 break;
+            }
+        }
+    }
+
+    private static void readSamples(JsonObject root, TaskData task) {
+        // 填充物样本（只有装了东西的潜影盒才有），用来画带内容物的图标
+        task.fillSamples.clear();
+        if (root.has("fillSamples") && root.get("fillSamples").isJsonObject()) {
+            int sampleBudget = 12000;
+            int sampleUsed = 0;
+            for (Map.Entry<String, JsonElement> entry
+                    : root.getAsJsonObject("fillSamples").entrySet()) {
+                if (!task.fillRequired.containsKey(entry.getKey())) {
+                    continue;
+                }
+                try {
+                    String snbt = entry.getValue().getAsString();
+                    if (snbt.length() > 16000 || sampleUsed + snbt.length() > sampleBudget) {
+                        continue;
+                    }
+                    sampleUsed += snbt.length();
+                    task.fillSamples.put(entry.getKey(), snbt);
+                } catch (Throwable ignored) {
+                    // 坏样本丢掉
+                }
             }
         }
     }
@@ -265,7 +326,7 @@ public final class StockpileServer {
         }
         TaskData task = STATE.task(id);
         if (task == null) {
-            reply(player, "§c这份投影还没有备货任务，先点「用当前投影建任务」。");
+            reply(player, "§c这份投影还没有备货任务，先点「从投影建任务」。");
             return;
         }
 
@@ -290,7 +351,7 @@ public final class StockpileServer {
         }
 
         if (!task.applyRegion(dim, box, StockpileScanner.MAX_VOLUME)) {
-            long volume = task.boxVolume();
+            long volume = TaskData.volumeOf(box);
             if (volume <= 0) {
                 reply(player, "§c选区块大小为 0，请重新框。");
             } else {
@@ -371,7 +432,6 @@ public final class StockpileServer {
         STATE.removeTask(id);
         STATE.save(server);
         broadcastAll();
-        sendBoard(player);
         reply(player, "§7已删除任务「" + name + "」。");
     }
 
@@ -474,11 +534,14 @@ public final class StockpileServer {
         }
         lastBroadcastMillis = System.currentTimeMillis();
         String catalogue = STATE.catalogue().toJson();
+        Map<TaskData, String> snapshots = new HashMap<>();
+        for (TaskData task : STATE.tasks.values()) task.dirty = false;
         List<ServerPlayer> players = new ArrayList<>(server.getPlayerList().getPlayers());
         for (ServerPlayer player : players) {
             send(player, catalogue);
             TaskData selected = STATE.selectedTask(nameOf(player));
-            send(player, selected == null ? "{\"kind\":\"board\"}" : selected.snapshot().toJson());
+            send(player, selected == null ? "{\"kind\":\"board\"}"
+                    : snapshots.computeIfAbsent(selected, task -> task.snapshot().toJson()));
         }
     }
 

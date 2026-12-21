@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * {@code QuickLitematicaMaterialLists} 的两个静态方法，我们只在这两个方法的返回值上动手：
  * <ul>
  *   <li>{@code hasVisibleMaterialLists}：我们的 HUD 在显示时也算「有列表」，它才会接管右键扫描；</li>
- *   <li>{@code getVisibleMaterialRequests}：把缺口补进它的请求列表（它已有的同物品会跳过）。</li>
+ *   <li>{@code getVisibleMaterialRequests}：把缺口补进它的请求列表（它已有的同物品只补差额）。</li>
  * </ul>
  *
  * <p>用 {@code targets} 字符串指向目标类，所以编译期不需要 QuickCraft；

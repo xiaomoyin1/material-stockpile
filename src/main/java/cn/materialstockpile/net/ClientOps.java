@@ -2,7 +2,6 @@ package cn.materialstockpile.net;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -12,6 +11,8 @@ import java.util.Map;
 public final class ClientOps {
     public static final String HELLO = "hello";
     public static final String TASK = "task";
+    public static final String ADD_FILL = "add_fill";
+    public static final String MULTIPLIER = "multiplier";
     public static final String REGION = "region";
     public static final String SELECT = "select";
     public static final String DELETE = "delete";
@@ -26,6 +27,22 @@ public final class ClientOps {
     private ClientOps() {
     }
 
+    public static int parseMultiplier(String value) {
+        if (value == null) return 0;
+        String s = value.trim();
+        if (s.isEmpty() || s.length() > 9 || !s.chars().allMatch(c -> c >= '0' && c <= '9')) return 0;
+        int n = Integer.parseInt(s);
+        return n <= cn.materialstockpile.server.TaskData.MAX_NEED ? n : 0;
+    }
+
+    public static String multiplier(String id, int factor) {
+        JsonObject root = new JsonObject();
+        root.addProperty("op", MULTIPLIER);
+        root.addProperty("id", id);
+        root.addProperty("multiplier", factor);
+        return root.toString();
+    }
+
     /** 刚进服 / 断线重连后拉一次任务目录和自己选中的那份。 */
     public static String hello() {
         JsonObject root = new JsonObject();
@@ -36,8 +53,7 @@ public final class ClientOps {
     /**
      * 新建或更新一份任务（id 用投影放置的 hashId，同一份投影永远映射到同一个任务）。
      *
-     * <p>按需求量从大到小排序，并在报文接近上限时截断——宁可少传几个零碎材料，
-     * 也不能让整条任务因为超长而发不出去。
+     * <p>完整保留两张需求表。报文空间不足时先省略图标样本，仍不足就提示用户。
      *
      * @param fileName 来源投影文件名（可以空，界面上会隐藏）
      */
@@ -48,7 +64,7 @@ public final class ClientOps {
     /**
      * 同上，但可以指定报文预算。
      *
-     * <p>本地模式不经过网络，可以直接把整张材料表塞进去，不用担心报文长度。
+     * <p>上行长度以 UTF-8 字节数计算。
      */
     public static String task(String id, String name, String fileName, Map<String, Integer> needs, int budget) {
         return task(id, name, fileName, needs, null, budget);
@@ -65,59 +81,22 @@ public final class ClientOps {
                               Map<String, Integer> fillNeeds,
                               Map<String, net.minecraft.nbt.CompoundTag> fillSamples,
                               int budget) {
+        return task(id, name, fileName, needs, fillNeeds, fillSamples, budget, 1);
+    }
+
+    public static String task(String id, String name, String fileName, Map<String, Integer> needs,
+                              Map<String, Integer> fillNeeds,
+                              Map<String, net.minecraft.nbt.CompoundTag> fillSamples,
+                              int budget, int multiplier) {
         JsonObject root = new JsonObject();
+        root.addProperty("multiplier", multiplier);
         root.addProperty("op", TASK);
         root.addProperty("id", id == null ? "" : id);
         root.addProperty("name", name == null ? "" : name);
         root.addProperty("file", fileName == null ? "" : fileName);
 
-        List<Map.Entry<String, Integer>> sorted = new ArrayList<>();
-        for (Map.Entry<String, Integer> entry : needs.entrySet()) {
-            if (entry.getValue() != null && entry.getValue() > 0) {
-                sorted.add(entry);
-            }
-        }
-        sorted.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
-
-        JsonArray items = new JsonArray();
-        int used = 120 + (id == null ? 0 : id.length()) + (name == null ? 0 : name.length());
-        for (Map.Entry<String, Integer> entry : sorted) {
-            int cost = entry.getKey().length() + 12;
-            if (used + cost > budget) {
-                break;
-            }
-            used += cost;
-            JsonArray item = new JsonArray();
-            item.add(entry.getKey());
-            item.add(entry.getValue());
-            items.add(item);
-        }
-        root.add("items", items);
-
-        JsonArray fillItems = new JsonArray();
-        if (fillNeeds != null && !fillNeeds.isEmpty()) {
-            List<Map.Entry<String, Integer>> fillSorted = new ArrayList<>();
-            for (Map.Entry<String, Integer> entry : fillNeeds.entrySet()) {
-                if (entry.getValue() != null && entry.getValue() > 0) {
-                    fillSorted.add(entry);
-                }
-            }
-            fillSorted.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
-            int fillBudget = Math.max(200, budget - used);
-            int fillUsed = 0;
-            for (Map.Entry<String, Integer> entry : fillSorted) {
-                int cost = entry.getKey().length() + 12;
-                if (fillUsed + cost > fillBudget) {
-                    break;
-                }
-                fillUsed += cost;
-                JsonArray item = new JsonArray();
-                item.add(entry.getKey());
-                item.add(entry.getValue());
-                fillItems.add(item);
-            }
-        }
-        root.add("fill", fillItems);
+        root.add("items", packNeeds(needs));
+        root.add("fill", packNeeds(fillNeeds));
 
         // 装了东西的潜影盒这类填充物：带上样本 NBT，界面才画得出带内容物的图标
         JsonObject sampleJson = new JsonObject();
@@ -140,7 +119,28 @@ public final class ClientOps {
             }
         }
         root.add("fillSamples", sampleJson);
-        return root.toString();
+        String json = root.toString();
+        if (Payloads.fitsRequest(json, budget)) return json;
+        root.remove("fillSamples");
+        json = root.toString();
+        if (Payloads.fitsRequest(json, budget)) return json;
+        throw new IllegalArgumentException("投影材料清单过大，请分成几个投影建任务。");
+    }
+
+    private static JsonArray packNeeds(Map<String, Integer> input) {
+        JsonArray rows = new JsonArray();
+        if (input == null) return rows;
+        for (var entry : input.entrySet()) {
+            if (entry.getValue() == null || entry.getValue() <= 0) continue;
+            if (rows.size() == cn.materialstockpile.server.TaskData.MAX_ITEMS) {
+                throw new IllegalArgumentException("单张材料表超过 512 种，请分开建任务。");
+            }
+            JsonArray pair = new JsonArray();
+            pair.add(entry.getKey());
+            pair.add(entry.getValue());
+            rows.add(pair);
+        }
+        return rows;
     }
 
     /** 用 Litematica 的选区框定这份任务的仓库区域。 */

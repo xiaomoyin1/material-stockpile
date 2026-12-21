@@ -66,8 +66,11 @@ public final class ItemSignature {
             }
             BundleContents bundle = stack.get(DataComponents.BUNDLE_CONTENTS);
             if (bundle != null) {
-                for (ItemStack inner : bundle.itemCopyStream().toList()) {
-                    parts.add(describe(inner, 1));
+                for (net.minecraft.world.item.ItemStackTemplate inner : bundle.items()) {
+                    if (inner == null) {
+                        continue;
+                    }
+                    parts.add(ItemIds.of(inner.item().value()) + "*" + inner.count());
                 }
             }
             if (parts.isEmpty()) {

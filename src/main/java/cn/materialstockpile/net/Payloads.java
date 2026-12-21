@@ -20,8 +20,7 @@ import net.minecraft.server.level.ServerPlayer;
  *   <li>服务端 / 客户端 / 存档三处共用同一套序列化代码，不会漂移。</li>
  * </ul>
  *
- * <p>FriendlyByteBuf 的字符串上限是 32767 字符，所以单条报文按 32000 截断，
- * 物料条目数也在服务端限制，避免超大投影直接发不出去。
+ * <p>上行按实际 UTF-8 字节数检查，下行单独设置更大的长度限制。不切断 JSON。
  */
 public final class Payloads {
     /** 客户端 -> 服务端。 */
@@ -34,16 +33,24 @@ public final class Payloads {
 
     /** 单条报文允许的最大 JSON 长度，留一点余量给 writeUtf 的 32767 上限。 */
     public static final int MAX_JSON = 32000;
+    // 下行上限为 1 MiB，按一个 Java 字符最多占用三个 UTF-8 字节预留。
+    public static final int MAX_BOARD_JSON = 320000;
+
+    public static boolean fitsRequest(String json, int budget) {
+        int limit = Math.min(budget, MAX_JSON);
+        return json != null && json.length() <= limit
+                && json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= limit;
+    }
 
     /** 上行编码器。离线校验会直接拿它做一次编解码往返。 */
     public static final StreamCodec<FriendlyByteBuf, ClientMessage> C2S_CODEC = StreamCodec.of(
-            (FriendlyByteBuf buf, ClientMessage msg) -> buf.writeUtf(clamp(msg.json()), MAX_JSON),
+            (FriendlyByteBuf buf, ClientMessage msg) -> buf.writeUtf(msg.json(), MAX_JSON),
             (FriendlyByteBuf buf) -> new ClientMessage(buf.readUtf(MAX_JSON)));
 
     /** 下行编码器。 */
     public static final StreamCodec<FriendlyByteBuf, BoardMessage> S2C_CODEC = StreamCodec.of(
-            (FriendlyByteBuf buf, BoardMessage msg) -> buf.writeUtf(clamp(msg.json()), MAX_JSON),
-            (FriendlyByteBuf buf) -> new BoardMessage(buf.readUtf(MAX_JSON)));
+            (FriendlyByteBuf buf, BoardMessage msg) -> buf.writeUtf(msg.json(), MAX_BOARD_JSON),
+            (FriendlyByteBuf buf) -> new BoardMessage(buf.readUtf(MAX_BOARD_JSON)));
 
     private Payloads() {
     }
@@ -85,21 +92,21 @@ public final class Payloads {
 
     /** 客户端上行一条消息；服务端没装本模组时返回 false，调用方自己提示玩家。 */
     public static boolean sendToServer(String json) {
-        if (!canTalkToServer()) {
+        if (!canTalkToServer() || !fitsRequest(json, MAX_JSON)) {
             return false;
         }
-        ClientPlayNetworking.send(new ClientMessage(clamp(json)));
+        ClientPlayNetworking.send(new ClientMessage(json));
         return true;
     }
 
     public static void sendToPlayer(ServerPlayer player, BoardMessage message) {
+        if (message.json().length() > MAX_BOARD_JSON) {
+            player.sendSystemMessage(net.minecraft.network.chat.Component.literal("§c[备货板] 任务数据过大，无法同步，请拆分任务。"));
+            return;
+        }
         if (ServerPlayNetworking.canSend(player, S2C)) {
             ServerPlayNetworking.send(player, message);
         }
     }
 
-    private static String clamp(String json) {
-        String value = json == null ? "{}" : json;
-        return value.length() <= MAX_JSON ? value : value.substring(0, MAX_JSON);
-    }
 }

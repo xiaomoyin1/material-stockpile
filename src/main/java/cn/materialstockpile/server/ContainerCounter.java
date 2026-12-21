@@ -75,7 +75,10 @@ public final class ContainerCounter {
         if (filter == null || filter.contains(id)) {
             out.merge(id, stack.getCount(), Integer::sum);
         }
-        // 装了东西的潜影盒：额外按「品种键」记一份（装了木头的和装了石头的分开算）
+        ItemContainerContents containerContents = stack.get(DataComponents.CONTAINER);
+        BundleContents bundleContents = stack.get(DataComponents.BUNDLE_CONTENTS);
+        if (containerContents == null && bundleContents == null) return;
+        // 只有容器需要额外识别内容物品种。
         String variant = ItemSignature.keyOf(stack);
         if (ItemSignature.hasVariant(variant)
                 && (filter == null || filter.contains(variant))) {
@@ -85,17 +88,22 @@ public final class ContainerCounter {
             return;
         }
 
-        ItemContainerContents containerContents = stack.get(DataComponents.CONTAINER);
         if (containerContents != null) {
             for (ItemStack inner : containerContents.nonEmptyItemCopyStream().toList()) {
                 addStack(inner, out, filter, depth + 1);
             }
         }
 
-        BundleContents bundleContents = stack.get(DataComponents.BUNDLE_CONTENTS);
         if (bundleContents != null) {
-            for (ItemStack inner : bundleContents.itemCopyStream().toList()) {
-                addStack(inner, out, filter, depth + 1);
+            // items() 在新旧版本都可用（itemCopyStream 在 26.3 被移除了）
+            for (net.minecraft.world.item.ItemStackTemplate inner : bundleContents.items()) {
+                if (inner == null) {
+                    continue;
+                }
+                String innerId = ItemIds.of(inner.item().value());
+                if (filter == null || filter.contains(innerId)) {
+                    out.merge(innerId, inner.count(), Integer::sum);
+                }
             }
         }
     }

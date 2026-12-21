@@ -71,13 +71,16 @@ public final class MaterialStockpileClient implements ClientModInitializer {
             return;
         }
 
+        if (ticks % 10 == 0) {
+            BoardCache.refreshCarried(minecraft.player.getInventory().getTimesChanged(), ticks % 40 == 0);
+        }
         if ((ticks % RESYNC_INTERVAL_TICKS) == 0) {
             hello();
         }
     }
 
     private static void hello() {
-        // 服务端装了就走网络，没装就走本地模式（NetRoute 自己判断）
+        // 只向安装了本模组的服务端请求同步。
         NetRoute.send(ClientOps.hello());
     }
 }

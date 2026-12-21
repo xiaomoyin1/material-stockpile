@@ -93,6 +93,7 @@ public final class VerifyMod {
             run("板子 JSON", VerifyMod::checkBoard);
             run("任务与存档（多任务）", VerifyMod::checkTasks);
             run("认领规则", VerifyMod::checkClaims);
+            run("备货倍数与混合仓库", VerifyMod::checkMultiplier);
             run("容器清点", VerifyMod::checkCounter);
             run("材料条目 -> 需求表", VerifyMod::checkMaterialEntries);
             run("扫描状态机", VerifyMod::checkScanner);
@@ -156,7 +157,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.42.0", "2.42.0".equals(meta.get("version").getAsString()));
+            check("version == 2.43.0", "2.43.0".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -201,7 +202,7 @@ public final class VerifyMod {
      * 只影响这个校验进程，和游戏里的真实行为无关。
      */
     private static void bindMinimalComponents() {
-        List<Item> items = List.of(Items.STONE, Items.DIRT, Items.GLASS, Items.STICK,
+        List<Item> items = List.of(Items.STONE, Items.DIRT, Items.GLASS, Items.STICK, Items.APPLE,
                 Items.SHULKER_BOX, Items.BUNDLE, Items.DIAMOND, Items.OAK_LOG);
         int bound = 0;
         for (Item item : items) {
@@ -423,6 +424,14 @@ public final class VerifyMod {
 
         check("首次认领成功", task.setClaim("minecraft:stone", "Steve", 30) == null);
         check("认领数字正确", task.claimedBy("minecraft:stone", "Steve") == 30);
+        TaskData race = new TaskData();
+        race.required.put("minecraft:stone", 100);
+        race.stored.put("minecraft:stone", 60);
+        check("同时认领时服务端按库存拒绝超额", race.setClaim("minecraft:stone", "A", 30) == null
+                && race.setClaim("minecraft:stone", "B", 30) != null
+                && race.setClaim("minecraft:stone", "B", 10) == null);
+        race.stored.put("minecraft:stone", 100);
+        check("仓库收齐后仍可撤销原认领", race.setClaim("minecraft:stone", "A", 0) == null);
         check("别人可以继续认领", task.setClaim("minecraft:stone", "Alex", 50) == null);
         check("合计 80", task.claimedTotal("minecraft:stone") == 80);
         check("超额被拒绝", task.setClaim("minecraft:stone", "Alex", 71) != null);
@@ -526,6 +535,120 @@ public final class VerifyMod {
     // ------------------------------------------------------------------
     // 扫描状态机（多任务）
     // ------------------------------------------------------------------
+
+    private static void checkMultiplier() {
+        String stone = "minecraft:stone", apple = "minecraft:apple";
+        check("倍数解析仅接受有效整数", ClientOps.parseMultiplier(" 3 ") == 3
+                && ClientOps.parseMultiplier("1.5") == 0 && ClientOps.parseMultiplier("-1") == 0
+                && ClientOps.parseMultiplier("100000001") == 0 && ClientOps.parseMultiplier("0") == 0
+                && ClientOps.parseMultiplier("99999999999999999999") == 0 && ClientOps.parseMultiplier("") == 0);
+        var command = com.google.gson.JsonParser.parseString(ClientOps.multiplier("test", 5)).getAsJsonObject();
+        check("修改报文是指定任务的绝对倍数", "test".equals(command.get("id").getAsString())
+                && "multiplier".equals(command.get("op").getAsString()) && command.get("multiplier").getAsInt() == 5);
+        var single = LitematicaBridge.needsFromEntries(
+                List.of(new MaterialListEntry(new ItemStack(Items.STONE, 1), 64, 24, 0, 40)), 1);
+        var fill = Map.of(apple, 6);
+        var create = com.google.gson.JsonParser.parseString(ClientOps.task("test", "备料", "塔.litematic",
+                single, fill, null, 30000, 2)).getAsJsonObject();
+        check("投影发送单份材料和初始倍数", create.get("multiplier").getAsInt() == 2
+                && create.getAsJsonArray("items").get(0).getAsJsonArray().get(1).getAsInt() == 64
+                && create.getAsJsonArray("fill").get(0).getAsJsonArray().get(1).getAsInt() == 6);
+        StockpileState state = new StockpileState();
+        TaskData t = state.ensureTask("test");
+        check("新任务应用投影的两倍，含填充物", t.importNeeds(single, fill, 2) == null
+                && t.required.get(stone) == 128 && t.fillRequired.get(apple) == 12);
+        TaskData file = state.ensureTask("file:塔.litematic");
+        check("文件任务从单份调整到五份", file.importNeeds(single, fill, 1) == null
+                && file.setMultiplier(5) == null && file.requiredTotal() == 320 && file.fillRequired.get(apple) == 30);
+        check("不同任务互不影响", t.multiplier() == 2 && t.requiredTotal() == 128);
+        t.applyRegion("minecraft:overworld", new int[]{1, 1, 1, 2, 1, 1}, StockpileScanner.MAX_VOLUME);
+        Container box = new StubContainer(new ItemStack(Items.STONE, 40),
+                shulkerOf(new ItemStack(Items.APPLE, 8)), new ItemStack(Items.DIRT, 20));
+        StockpileScanner.BlockProbe probe = (x, y, z) -> x == 1 ? box : null;
+        StockpileScanner.scan(probe, t, 1);
+        StockpileScanner.scan(probe, t, 1);
+        check("扫描一半时修改倍数不重置扫描", t.scan.cursor == 1 && t.setMultiplier(3) == null
+                && t.scan.cursor == 1 && t.scan.accumulator.get(stone) == 40);
+        StockpileScanner.scan(probe, t, 1);
+        check("扫描包含只存在于填充物表的嵌套物品", t.stored.getOrDefault(apple, 0) == 8
+                && t.stored.size() == 2 && !t.stored.containsKey("minecraft:dirt"));
+        check("2 倍改 3 倍不会叠乘，库存保持原数", t.requiredTotal() == 192 && t.missingTotal() == 152
+                && t.requiredTotal("fill") == 18 && t.missingTotal("fill") == 10);
+        check("重复设置三倍不放大", t.setMultiplier(3) == null && t.requiredTotal() == 192
+                && t.stored.get(stone) == 40 && t.hasBox);
+        Board board = Board.fromJson(t.snapshot().toJson());
+        check("客户端详情同步倍数和两种目标量", board.multiplier == 3 && board.totalNeed() == 192
+                && board.fillTotalNeed() == 18 && board.fillTotalMissing() == 10);
+        check("QuickCraft 收集请求只取换算后的缺口", CollectDemand.missingByItem(board.visibleRows()).get(stone) == 152);
+        check("按选中项认领不会超过实际缺口", ClaimPlanner.planFill(board.rows, "Steve").get(stone) == 152
+                && ClaimPlanner.planAdd(board.rows, "Steve", 1000).get(stone) == 152);
+        Board bagA = board.withCarried(Map.of(stone, 20));
+        Board bagB = board.withCarried(Map.of(stone, 10));
+        check("背包刷新基于原库存，不累加上一轮背包", bagA.totalMissing() == 132 && bagB.totalMissing() == 142
+                && board.totalMissing() == 152 && bagB.multiplier == 3 && bagB.box[3] == 2);
+        check("背包清空回到仓库库存", board.withCarried(Map.of()).totalMissing() == 152);
+        board.addStored(Map.of(stone, 152, apple, 4));
+        check("背包抵扣两页缺口，不提前显示已齐", board.totalMissing() == 0 && board.fillTotalMissing() == 6
+                && !board.allComplete() && board.combinedProgress() < 1 && t.missingTotal() == 152);
+        board.addStored(Map.of(apple, 6));
+        check("两页都齐后整体进度才到 100%", board.allComplete() && board.combinedProgress() == 1.0);
+        t.setClaim(stone, "Alex", 90);
+        t.setClaim("fill", apple, "Steve", 9);
+        check("只认领填充物也能显示 HUD", t.snapshot().hasVisibleClaim("Steve"));
+        t.setIgnored("fill", apple, true);
+        check("忽略的填充物不触发认领 HUD", !t.snapshot().hasVisibleClaim("Steve"));
+        check("忽略填充物后面板仍能选中以取消忽略", t.snapshot().sortedFillDisplay().size() == 1
+                && t.snapshot().fillVisibleRows().isEmpty());
+        t.setIgnored("fill", apple, false);
+        String previous = t.toJson().toString();
+        check("拒绝冲掉认领的降倍，所有数据不变", t.setMultiplier(1) != null && t.toJson().toString().equals(previous));
+        check("无效倍率和超限倍率拒绝且原子回退", t.setMultiplier(0) != null && t.setMultiplier(-1) != null
+                && t.setMultiplier(Integer.MAX_VALUE) != null && t.setMultiplier(2000000) != null
+                && previous.equals(t.toJson().toString()));
+        check("降低倍数保留所有有效分工和仓库", t.setMultiplier(2) == null && t.claimedTotal(stone) == 90
+                && t.claimedTotal("fill", apple) == 9 && t.stored.get(stone) == 40 && t.box[3] == 2);
+        check("重新导入同一任务保留手动倍数", t.importNeeds(single, fill, 9) == null
+                && t.multiplier() == 2 && t.required.get(stone) == 128 && t.fillRequired.get(apple) == 12);
+        t.fillSamples.put(apple, "{}");
+        state.select("Alex", t.id);
+        StockpileState back = new StockpileState();
+        back.fromJson(state.toJson());
+        TaskData loaded = back.selectedTask("Alex");
+        check("存档恢复两个任务独立倍数", loaded.multiplier() == 2 && back.task(file.id).multiplier() == 5
+                && loaded.importMultiplier(8) == 2 && loaded.requiredTotal() == 128);
+        TaskList.Summary summary = TaskList.fromJson(back.catalogue().toJson()).find(t.id);
+        check("目录同步倍率与总需求", summary.multiplier() == 2 && summary.need() == 140 && summary.players() == 2);
+        check("重新载入后降到一倍精确还原", loaded.setClaim(stone, "Alex", 0) == null
+                && loaded.setClaim("fill", apple, "Steve", 0) == null && loaded.setMultiplier(1) == null
+                && loaded.required.equals(single) && loaded.fillRequired.equals(fill));
+        check("填充物样本不依赖认领持久化", TaskData.fromJson(loaded.toJson()).fillSamples.containsKey(apple));
+        TaskData legacy = TaskData.fromJson("{\"required\":{\"minecraft:stone\":64},\"hasBox\":false}");
+        check("旧存档原量视为一份，未绑定仓库不变", legacy.multiplier() == 1 && !legacy.hasBox
+                && legacy.setMultiplier(4) == null && legacy.required.get(stone) == 256);
+        check("旧快照默认一倍", Board.fromJson("{}").multiplier == 1);
+        check("拒绝无效选区后原坐标不变", !t.applyRegion("other", new int[]{0,0,0,300,300,300}, StockpileScanner.MAX_VOLUME)
+                && t.box[0] == 1 && t.box[3] == 2 && "minecraft:overworld".equals(t.dim));
+        TaskData overlap = new TaskData();
+        overlap.importNeeds(Map.of(stone, 5), Map.of(stone, 4), 2);
+        overlap.replaceStored(Map.of(stone, 12));
+        Board shared = overlap.snapshot();
+        check("同一种库存只分配一次", shared.totalStored() == 10 && shared.fillTotalMissing() == 6
+                && overlap.missingTotal("fill") == 6);
+        shared.addStored(Map.of(stone, 3));
+        check("同物品两页共享一个仓库缺口", CollectDemand.warehouseTargets(overlap.snapshot()).get(stone) == 6);
+        check("背包同种物品只分配一次", shared.totalStored() == 10 && shared.fillTotalMissing() == 3);
+        overlap.setIgnored(stone, true);
+        check("忽略建筑行后库存可供填充物使用", overlap.snapshot().fillTotalMissing() == 0);
+        TaskData boundary = new TaskData();
+        check("单项上限可以精确达到", boundary.importNeeds(Map.of(stone, 1), Map.of(apple, 50000000), 2) == null
+                && boundary.fillRequired.get(apple) == TaskData.MAX_NEED);
+        check("仅填充物超限同样整体拒绝", boundary.setMultiplier(3) != null && boundary.required.get(stone) == 2);
+        boolean reversible = true;
+        for (int n : new int[]{1, 2, 7, 999, 81, 3, 1, 10000, 1}) {
+            reversible &= legacy.setMultiplier(n) == null && legacy.required.get(stone) == 64 * n;
+        }
+        check("多轮改倍不积累误差", reversible);
+    }
 
     private static void checkScanner() {
         // 1) 线性下标还原坐标：每个格子必须恰好访问一次（非立方体区域最容易写错）
@@ -1039,6 +1162,26 @@ public final class VerifyMod {
                     request.getConstructor(ItemStack.class, int.class) != null);
             check("MaterialRequest 有 stack()", request.getMethod("stack") != null);
             check("MaterialRequest 有 count()", request.getMethod("count") != null);
+            var bridge = cn.materialstockpile.client.QuickCraftBridge.class.getDeclaredMethod(
+                    "appendTargets", List.class, Board.class, Map.class);
+            bridge.setAccessible(true);
+            TaskData task = new TaskData();
+            task.importNeeds(Map.of("minecraft:stone", 64), Map.of("minecraft:apple", 5), 3);
+            task.stored.put("minecraft:stone", 32);
+            Board beforeBag = task.snapshot();
+            Map<String, Integer> targets = CollectDemand.warehouseTargets(beforeBag);
+            beforeBag.addStored(Map.of("minecraft:stone", 20));
+            check("QuickCraft 接收仓库缺口，背包只由收集器扣一次",
+                    targets.get("minecraft:stone") == 160 && beforeBag.totalMissing() == 140);
+            List<Object> requests = new ArrayList<>();
+            requests.add(request.getConstructor(ItemStack.class, int.class).newInstance(new ItemStack(Items.STONE), 64));
+            bridge.invoke(null, requests, beforeBag, targets);
+            check("真实 QuickCraft 已有一份请求时只补差额",
+                    requests.size() == 3 && (int) request.getMethod("count").invoke(requests.get(1)) == 96);
+            check("真实 QuickCraft 收到三份填充物",
+                    (int) request.getMethod("count").invoke(requests.get(2)) == 15);
+            bridge.invoke(null, requests, beforeBag, targets);
+            check("再次合并没有重复请求", requests.size() == 3);
         } catch (Throwable t) {
             check("QuickCraft 接口核对未抛异常", false);
             print("        " + t);
@@ -1586,6 +1729,12 @@ public final class VerifyMod {
 
         // 2) 面板类本身（只加载不初始化）
         try {
+            Class<?> multiplier = Class.forName("cn.materialstockpile.client.MultiplierScreen", false,
+                    VerifyMod.class.getClassLoader());
+            check("倍数窗口继承 MaLiLib 的 GuiTextInputBase",
+                    fi.dy.masa.malilib.gui.GuiTextInputBase.class.isAssignableFrom(multiplier));
+            check("倍数窗口绑定备货板和任务快照", multiplier.getConstructor(
+                    cn.materialstockpile.client.StockpileScreen.class, Board.class) != null);
             Class<?> gui = Class.forName("cn.materialstockpile.client.GuiStockpileConfigs", false,
                     VerifyMod.class.getClassLoader());
             check("配置面板继承 MaLiLib 的 GuiConfigsBase",
@@ -1820,19 +1969,32 @@ public final class VerifyMod {
         String catalogueJson = new StockpileState().catalogue().toJson();
         check("空任务目录也能编成报文", catalogueJson.contains("\"kind\":\"tasks\""));
 
-        String tooLong = "x".repeat(Payloads.MAX_JSON + 5000);
-        FriendlyByteBuf buffer3 = new FriendlyByteBuf(Unpooled.buffer());
-        Payloads.C2S_CODEC.encode(buffer3, new Payloads.ClientMessage(tooLong));
-        Payloads.ClientMessage clamped = Payloads.C2S_CODEC.decode(buffer3);
-        check("超长报文被截断而不是抛异常", clamped.json().length() == Payloads.MAX_JSON);
-
+        check("超大上行先拦截，不截断 JSON", !Payloads.fitsRequest("x".repeat(32001), 32000));
+        check("中文按实际 UTF-8 字节预算", !Payloads.fitsRequest("塔".repeat(12000), 32000));
         Map<String, Integer> many = new LinkedHashMap<>();
-        for (int i = 0; i < 3000; i++) {
-            many.put("minecraft:material_" + i, 1000 - i);
+        for (int i = 0; i < TaskData.MAX_ITEMS; i++) {
+            String id = "minecraft:material_" + i;
+            many.put(id, 1000 + i);
+            board.fillRows.add(new Board.Row(id, 1000 + i, 0, List.of(new Board.Claim("Tester", 123))));
+            board.rows.add(new Board.Row(id, 5000 + i, 0, List.of(new Board.Claim("Alex", 321))));
         }
-        String bigTask = ClientOps.task("big", "超大投影", "big.litematic", many);
-        check("超大任务被裁剪到报文上限内", bigTask.length() < Payloads.MAX_JSON);
-        check("裁剪时优先保留需求量大的", bigTask.contains("minecraft:material_0"));
+        FriendlyByteBuf large = new FriendlyByteBuf(Unpooled.buffer());
+        String json = board.toJson();
+        Payloads.S2C_CODEC.encode(large, new Payloads.BoardMessage(json));
+        String restored = Payloads.S2C_CODEC.decode(large).json();
+        check("超过 32000 字符的双页看板完整往返", json.length() > Payloads.MAX_JSON && json.equals(restored)
+                && Board.fromJson(restored).fillRows.size() == TaskData.MAX_ITEMS);
+        check("512 项任务完整发送", com.google.gson.JsonParser.parseString(
+                ClientOps.task("big", "塔", "", many)).getAsJsonObject().getAsJsonArray("items").size() == 512);
+        boolean rejected = false;
+        try { ClientOps.task("big", "塔", "", many, 500); }
+        catch (IllegalArgumentException expected) { rejected = true; }
+        check("预算不足不生成残缺任务", rejected);
+        many.put("minecraft:extra", 1);
+        rejected = false;
+        try { ClientOps.task("big", "塔", "", many); }
+        catch (IllegalArgumentException expected) { rejected = true; }
+        check("超出种类上限明确拒绝", rejected);
     }
 
     // ------------------------------------------------------------------

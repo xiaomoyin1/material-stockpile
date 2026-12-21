@@ -54,7 +54,7 @@ public final class StockpileScreen extends GuiBase {
     private static final int COLOR_ROW_BAND = 0x30FFD479;
 
     /** 从投影配置菜单进来时带上那份投影的任务 id / 放置对象。 */
-    private final String initialTaskId;
+    private String initialTaskId;
     private final SchematicPlacement placement;
 
     private int taskScroll;
@@ -75,6 +75,9 @@ public final class StockpileScreen extends GuiBase {
     /** 服务端下发的填充物样本 → 物品栈（画带内容物的潜影盒图标）。 */
     private java.util.Map<String, ItemStack> fillIcons = java.util.Map.of();
     private String fillIconsFor = "";
+    private Board sortedBoard;
+    private boolean sortedFill;
+    private List<Board.Row> sortedRows;
     private ButtonGeneric selectAllButton;
     /** Shift+拖动框选状态。 */
     private boolean bandSelecting;
@@ -108,48 +111,49 @@ public final class StockpileScreen extends GuiBase {
             BoardCache.select(this.initialTaskId);
         }
 
+        this.initialTaskId = null; // 从倍数窗口返回时，不要重新跳回入口投影。
         int width = this.contentWidth();
         int left = this.contentLeft();
         int gap = 4;
-        int third = (width - gap * 2) / 3;
         int quarter = (width - gap * 3) / 4;
-        int fifth = (width - gap * 4) / 5;
         int sixth = (width - gap * 5) / 6;
-        int half = (width - gap) / 2;
         int y = 26;
 
-        this.addButton(new ButtonGeneric(left, y, third, 20,
+        this.addButton(new ButtonGeneric(left, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.from_projection")),
                 (button, mouseButton) -> this.applyTask());
 
         // 没加载的投影也能建任务：直接从磁盘上的 .litematic 算材料
-        this.addButton(new ButtonGeneric(left + third + gap, y, third, 20,
+        this.addButton(new ButtonGeneric(left + quarter + gap, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.from_file")),
                 (button, mouseButton) -> this.openFileBrowser());
 
-        this.addButton(new ButtonGeneric(left + (third + gap) * 2, y, third, 20,
+        this.addButton(new ButtonGeneric(left + (quarter + gap) * 2, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.refresh")),
                 (button, mouseButton) -> this.applyRefresh());
 
+        this.addButton(new ButtonGeneric(left + (quarter + gap) * 3, y, quarter, 20,
+                        StringUtils.translate("material_stockpile.gui.multiplier")),
+                (button, mouseButton) -> this.openMultiplier());
+
         // HUD 开关 / HUD 位置 / 只看认领 / 选区设为仓库 都已经挪进配置面板，这里不再重复摆按钮
         y += 24;
-        int quarter2 = (width - gap * 3) / 4;
-        this.addButton(new ButtonGeneric(left, y, quarter2, 20,
+        this.addButton(new ButtonGeneric(left, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.delete_task")),
                 (button, mouseButton) -> this.applyDelete());
 
         // 容器材料：切换右侧面板显示「容器填充物」（同一页切换，不另开窗口）
-        this.containerButton = new ButtonGeneric(left + quarter2 + gap, y, quarter2, 20,
+        this.containerButton = new ButtonGeneric(left + quarter + gap, y, quarter, 20,
                 this.containerButtonLabel());
         this.addButton(this.containerButton, (button, mouseButton) -> this.toggleContainerView());
 
         // 忽略所选：不计入需求，也不显示在 HUD（和投影材料列表的「忽略」一个意思）
-        this.addButton(new ButtonGeneric(left + (quarter2 + gap) * 2, y, quarter2, 20,
+        this.addButton(new ButtonGeneric(left + (quarter + gap) * 2, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.ignore_selected")),
                 (button, mouseButton) -> this.toggleIgnoreSelected());
 
         // 和 Litematica 同款的 MaLiLib 配置面板（含改键）
-        this.addButton(new ButtonGeneric(left + (quarter2 + gap) * 3, y, quarter2, 20,
+        this.addButton(new ButtonGeneric(left + (quarter + gap) * 3, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.configs")),
                 (button, mouseButton) -> this.openConfigGui());
 
@@ -217,6 +221,15 @@ public final class StockpileScreen extends GuiBase {
         }
     }
 
+    private void openMultiplier() {
+        Board board = BoardCache.board();
+        if (board == null || board.id.isBlank() || board.isEmpty()) {
+            this.status = "先创建或选中一个备货任务";
+            return;
+        }
+        GuiBase.openGui(new MultiplierScreen(this, board));
+    }
+
     private void applyRefresh() {
         String taskId = BoardCache.selectedId();
         if (taskId == null || taskId.isBlank()) {
@@ -257,8 +270,13 @@ public final class StockpileScreen extends GuiBase {
 
     /** 当前面板的行（已排序）。 */
     private List<Board.Row> currentRows() {
-        return this.containerView ? BoardCache.board().sortedFillDisplay()
-                : BoardCache.board().sortedForDisplay();
+        Board board = BoardCache.board();
+        if (board != this.sortedBoard || this.sortedFill != this.containerView) {
+            this.sortedBoard = board;
+            this.sortedFill = this.containerView;
+            this.sortedRows = this.containerView ? board.sortedFillDisplay() : board.sortedForDisplay();
+        }
+        return this.sortedRows;
     }
 
     /** 当前面板里还缺的行。 */
@@ -317,7 +335,7 @@ public final class StockpileScreen extends GuiBase {
         }
         // 旧任务（2.30~2.35 建的）把填充物并进了建筑材料，这里按当前投影重算一次，把两套拆开
         if (LitematicaBridge.rebuildCurrentTask()) {
-            this.status = "任务里还没有独立的填充物列表（可能是旧版建的），已按投影重建，稍等刷新";
+            this.status = "已请求按当前倍数补充容器材料，请等待服务端同步";
         } else {
             this.status = "任务里还没有填充物：点「建任务」重建一次（建任务时会把容器内容一起提交）";
         }
@@ -517,7 +535,7 @@ public final class StockpileScreen extends GuiBase {
     }
 
     private int panelTop() {
-        return INFO_TOP + INFO_LINES * INFO_LINE_HEIGHT + 6;
+        return INFO_TOP + (INFO_LINES + (BoardCache.board().fillRows.isEmpty() ? 0 : 1)) * INFO_LINE_HEIGHT + 6;
     }
 
     private int panelBottom() {
@@ -571,7 +589,7 @@ public final class StockpileScreen extends GuiBase {
         String name = board.name == null || board.name.isBlank() ? "（未选中任务）" : board.name;
         String file = board.fileName == null || board.fileName.isBlank() ? "" : "　文件：" + board.fileName;
         String editor = board.editor == null || board.editor.isBlank() ? "" : "　最近修改：" + board.editor;
-        this.line(ctx, font, left, y, "任务：" + name + file + editor + "　（共 " + tasks.tasks.size() + " 份）",
+        this.line(ctx, font, left, y, "任务：" + (board.id.isBlank() ? "" : "×" + board.multiplier + "  ") + name + file + editor + "　（共 " + tasks.tasks.size() + " 份）",
                 board.name == null || board.name.isBlank() ? COLOR_MUTED : COLOR_TEXT);
         y += INFO_LINE_HEIGHT;
 
@@ -585,7 +603,7 @@ public final class StockpileScreen extends GuiBase {
         this.line(ctx, font, left, y, "仓库：" + box, board.hasBox ? COLOR_TEXT : COLOR_MUTED);
         y += INFO_LINE_HEIGHT;
 
-        String progress = String.format("进度：%s　已存 %s / 需要 %s　还缺 %s%s",
+        String progress = String.format("建筑：%s　已存 %s / 需要 %s　还缺 %s%s",
                 ItemIds.formatPercent(board.progress()),
                 ItemIds.count(board.totalStored()),
                 ItemIds.count(board.totalNeed()),
@@ -675,6 +693,7 @@ public final class StockpileScreen extends GuiBase {
                     ctx.fill(x + 1, rowY, x + width - 1, rowY + TASK_ROW_HEIGHT, COLOR_ROW_HOVER);
                 }
                 String label = task.name() == null || task.name().isBlank() ? "未命名" : task.name();
+                if (task.multiplier() > 1) label = "×" + task.multiplier() + " " + label;
                 String pct = ItemIds.formatPercent(task.progress());
                 int pctWidth = font.width(pct);
                 ctx.drawString(font, font.plainSubstrByWidth(label, width - 12 - pctWidth),
@@ -703,7 +722,7 @@ public final class StockpileScreen extends GuiBase {
                     this.containerView
                             ? "这份任务还没有容器填充物"
                             : (board.name == null || board.name.isBlank()
-                            ? "左边选一份任务，或点「用当前投影建任务」"
+                            ? "左边选一份任务，或点「从投影建任务」"
                             : "这份任务还没有材料清单"),
                     COLOR_MUTED);
             return;
@@ -835,7 +854,7 @@ public final class StockpileScreen extends GuiBase {
             return null;
         }
         Board board = BoardCache.board();
-        String taskId = board.id == null ? "" : board.id;
+        String taskId = board.id + "|" + board.fillSamples.hashCode();
         if (!taskId.equals(this.fillIconsFor)) {
             this.fillIconsFor = taskId;
             this.fillIcons = parseFillIcons(board);
@@ -926,6 +945,8 @@ public final class StockpileScreen extends GuiBase {
     private void drawItemTooltip(GuiContext ctx, int mouseX, int mouseY, Board.Row row) {
         List<String> lines = new ArrayList<>();
         lines.add(ItemIds.displayName(row.id()));
+        int factor = BoardCache.board().multiplier;
+        if (factor > 1) lines.add("单份 " + ItemIds.count(row.need() / factor) + " × " + factor);
         lines.add(String.format("需求 %s　已存 %s　还缺 %s",
                 ItemIds.count(row.need()), ItemIds.count(row.got()), ItemIds.count(row.missing())));
         int stackSize = this.maxStackSize(row.id());
@@ -943,7 +964,7 @@ public final class StockpileScreen extends GuiBase {
     }
 
     private void line(GuiContext ctx, Font font, int x, int y, String text, int color) {
-        ctx.drawString(font, text, x, y, color, false);
+        ctx.drawString(font, font.plainSubstrByWidth(text, this.contentWidth()), x, y, color, false);
     }
 
     private static String shortDim(String dim) {

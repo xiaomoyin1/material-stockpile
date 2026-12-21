@@ -32,6 +32,9 @@ public final class TaskData {
     public final LinkedHashMap<String, Integer> required = new LinkedHashMap<>();
     /** 容器填充物那一套需求：和建筑材料分开认领、分开算缺口。 */
     public final LinkedHashMap<String, Integer> fillRequired = new LinkedHashMap<>();
+    // 两张表都保存换算后的目标量。换倍数前先整除原倍数，库存和认领保持实数。
+    private int multiplier = 1;
+    private boolean manualMultiplier;
     public boolean hasBox;
     public String dim = "";
     public int[] box = {0, 0, 0, 0, 0, 0};
@@ -56,6 +59,70 @@ public final class TaskData {
     /** 两套收集模式：建筑材料 / 容器填充物。 */
     public static final String LIST_BLOCK = "block";
     public static final String LIST_FILL = "fill";
+
+    public int multiplier() { return this.multiplier; }
+
+    /** 从投影导入时，玩家在备货板手动设置的倍数优先。 */
+    public int importMultiplier(int suggested) {
+        return this.manualMultiplier ? this.multiplier : suggested;
+    }
+
+    /**
+     * 新建或重新导入任务。两个输入都是单份数量，所有校验在改动现有任务之前完成。
+     * 缩小目标时保留已分工的数据，若额度不够则提示先撤销超出的认领。
+     */
+    public String importNeeds(Map<String, Integer> blocks, Map<String, Integer> fill, int suggested) {
+        int factor = importMultiplier(suggested);
+        String error = validateTargets(blocks, fill, 1, factor);
+        if (error != null) return error;
+        this.required.clear();
+        this.fillRequired.clear();
+        blocks.forEach((key, n) -> this.required.put(key, n * factor));
+        fill.forEach((key, n) -> this.fillRequired.put(key, n * factor));
+        this.multiplier = factor;
+        this.claims.keySet().retainAll(this.required.keySet());
+        this.fillClaims.keySet().retainAll(this.fillRequired.keySet());
+        this.ignored.retainAll(this.required.keySet());
+        this.fillIgnored.retainAll(this.fillRequired.keySet());
+        invalidateScan();
+        this.version++;
+        return null;
+    }
+
+    /** 只改目标量。已清点的数量、仓库位置和正在进行的扫描都不需要重置。 */
+    public String setMultiplier(int factor) {
+        String error = validateTargets(this.required, this.fillRequired, this.multiplier, factor);
+        if (error != null) return error;
+        int previous = this.multiplier;
+        this.required.replaceAll((key, n) -> n / previous * factor);
+        this.fillRequired.replaceAll((key, n) -> n / previous * factor);
+        this.multiplier = factor;
+        this.manualMultiplier = true;
+        this.version++;
+        return null;
+    }
+
+    private String validateTargets(Map<String, Integer> blocks, Map<String, Integer> fill,
+                                   int previous, int factor) {
+        if (factor < 1 || factor > MAX_NEED) return "备货倍数必须是 1 到 " + MAX_NEED + " 的整数。";
+        if (blocks.isEmpty()) return "任务里没有建筑材料。";
+        if (blocks.size() > MAX_ITEMS || fill.size() > MAX_ITEMS) return "每张材料表最多支持 " + MAX_ITEMS + " 种物品。";
+        for (String list : List.of(LIST_BLOCK, LIST_FILL)) {
+            Map<String, Integer> entries = isFillList(list) ? fill : blocks;
+            for (var entry : entries.entrySet()) {
+                int n = entry.getValue();
+                if (n <= 0 || n % previous != 0) return "材料数量无效，请重新导入投影。";
+                long target = (long) (n / previous) * factor;
+                if (target > MAX_NEED) {
+                    return entry.getKey() + " 超过单项上限，最多可设 " + MAX_NEED / (n / previous) + " 倍。";
+                }
+                if (claimedTotal(list, entry.getKey()) > target) {
+                    return entry.getKey() + " 已认领量超过新目标，请先取消多余认领。";
+                }
+            }
+        }
+        return null;
+    }
 
     public static boolean isFillList(String list) {
         return LIST_FILL.equals(list);
@@ -95,6 +162,15 @@ public final class TaskData {
         return sum;
     }
 
+    /** 同一个物品同时列在两页时，先满足建筑，余量给填充物。 */
+    private int allocated(String list, String id) {
+        int count = Math.max(0, this.stored.getOrDefault(id, 0));
+        if (!this.fillRequired.containsKey(id) || !this.required.containsKey(id)) return count;
+        int block = this.ignored.contains(id) ? 0
+                : this.fillIgnored.contains(id) ? count : Math.min(count, this.required.get(id));
+        return isFillList(list) ? count - block : block;
+    }
+
     public long missingTotal(String list) {
         java.util.Set<String> skip = ignoredOf(list);
         long sum = 0;
@@ -102,7 +178,7 @@ public final class TaskData {
             if (skip.contains(entry.getKey())) {
                 continue;
             }
-            sum += Math.max(0, entry.getValue() - this.stored.getOrDefault(entry.getKey(), 0));
+            sum += Math.max(0, entry.getValue() - allocated(list, entry.getKey()));
         }
         return sum;
     }
@@ -110,7 +186,7 @@ public final class TaskData {
     public long storedTotal(String list) {
         long sum = 0;
         for (String id : requiredOf(list).keySet()) {
-            sum += Math.max(0, this.stored.getOrDefault(id, 0));
+            if (!ignoredOf(list).contains(id)) sum += allocated(list, id);
         }
         return sum;
     }
@@ -194,10 +270,13 @@ public final class TaskData {
             return "拿不到玩家名";
         }
         int wanted = Math.max(0, Math.min(amount, MAX_CLAIM));
-        int others = this.claimedTotal(list, itemId) - this.claimedBy(list, itemId, playerName);
-        if ((long) others + wanted > need) {
-            return String.format("认领超了：这项需求 %d，别人已认领 %d，你最多再认领 %d",
-                    need, others, Math.max(0, need - others));
+        int mine = this.claimedBy(list, itemId, playerName);
+        int others = this.claimedTotal(list, itemId) - mine;
+        int missing = Math.max(0, need - allocated(list, itemId));
+        // 旧的分工允许随时撤销。多人同时提交时，以最新一轮的仓库缺口为准。
+        if (wanted > mine && (long) others + wanted > missing) {
+            return String.format("当前还缺 %d，别人已认领 %d，你还能增加 %d",
+                    missing, others, Math.max(0, missing - others - mine));
         }
 
         LinkedHashMap<String, LinkedHashMap<String, Integer>> claimMap = claimsOf(list);
@@ -253,6 +332,7 @@ public final class TaskData {
     public Board snapshot() {
         Board board = new Board();
         board.id = this.id;
+        board.multiplier = this.multiplier;
         board.name = this.name;
         board.fileName = this.fileName;
         board.hasBox = this.hasBox;
@@ -273,8 +353,7 @@ public final class TaskData {
                     claims.add(new Board.Claim(claim.getKey(), claim.getValue()));
                 }
             }
-            board.rows.add(new Board.Row(itemId, entry.getValue(),
-                    Math.max(0, this.stored.getOrDefault(itemId, 0)), claims));
+            board.rows.add(new Board.Row(itemId, entry.getValue(), allocated(LIST_BLOCK, itemId), claims));
         }
         for (Map.Entry<String, Integer> entry : this.fillRequired.entrySet()) {
             String itemId = entry.getKey();
@@ -285,8 +364,7 @@ public final class TaskData {
                     claims.add(new Board.Claim(claim.getKey(), claim.getValue()));
                 }
             }
-            board.fillRows.add(new Board.Row(itemId, entry.getValue(),
-                    Math.max(0, this.stored.getOrDefault(itemId, 0)), claims));
+            board.fillRows.add(new Board.Row(itemId, entry.getValue(), allocated(LIST_FILL, itemId), claims));
         }
         return board;
     }
@@ -314,11 +392,11 @@ public final class TaskData {
         if (raw == null || raw.length < 6) {
             return false;
         }
-        setBox(raw);
-        long volume = boxVolume();
+        long volume = volumeOf(raw);
         if (volume <= 0 || volume > maxVolume) {
             return false;
         }
+        setBox(raw);
         this.dim = dim == null ? "" : dim;
         this.hasBox = true;
         this.version++;
@@ -327,13 +405,17 @@ public final class TaskData {
     }
 
     public long boxVolume() {
-        long dx = (long) this.box[3] - this.box[0] + 1;
-        long dy = (long) this.box[4] - this.box[1] + 1;
-        long dz = (long) this.box[5] - this.box[2] + 1;
-        if (dx <= 0 || dy <= 0 || dz <= 0) {
-            return 0;
+        return volumeOf(this.box);
+    }
+
+    static long volumeOf(int[] raw) {
+        long size = 1;
+        for (int i = 0; i < 3; i++) {
+            long length = Math.abs((long) raw[i + 3] - raw[i]) + 1;
+            if (size > Long.MAX_VALUE / length) return Long.MAX_VALUE;
+            size *= length;
         }
-        return dx * dy * dz;
+        return size;
     }
 
     /** 任务内容变了：清点结果和进度作废。 */
@@ -350,6 +432,8 @@ public final class TaskData {
     public JsonObject toJson() {
         JsonObject root = new JsonObject();
         root.addProperty("id", this.id);
+        root.addProperty("multiplier", this.multiplier);
+        root.addProperty("manualMultiplier", this.manualMultiplier);
         root.addProperty("name", this.name);
         root.addProperty("file", this.fileName == null ? "" : this.fileName);
         root.addProperty("editor", this.editor);
@@ -410,6 +494,7 @@ public final class TaskData {
                 fillClaimsJson.add(entry.getKey(), byPlayer);
             }
             root.add("fillClaims", fillClaimsJson);
+        }
         if (!this.fillSamples.isEmpty()) {
             JsonObject samplesJson = new JsonObject();
             for (Map.Entry<String, String> entry : this.fillSamples.entrySet()) {
@@ -417,20 +502,16 @@ public final class TaskData {
             }
             root.add("fillSamples", samplesJson);
         }
-        }
         return root;
     }
 
-    public static TaskData fromJson(JsonObject root) {        TaskData task = new TaskData();
+    public static TaskData fromJson(JsonObject root) {
+        TaskData task = new TaskData();
         task.id = stringOr(root, "id", "");
         task.name = stringOr(root, "name", "");
         task.fileName = stringOr(root, "file", "");
         task.editor = stringOr(root, "editor", "");
         task.hasBox = root.has("hasBox") && root.get("hasBox").getAsBoolean();
-        // 老存档修复：坐标是好的但 hasBox 没置上（2.16.2 之前的本地模式存过这种）
-        if (!task.hasBox && task.boxVolume() > 0) {
-            task.hasBox = true;
-        }
         if (root.has("ignore") && root.get("ignore").isJsonArray()) {
             for (JsonElement element : root.getAsJsonArray("ignore")) {
                 if (!element.isJsonNull()) {
@@ -447,7 +528,11 @@ public final class TaskData {
             for (int i = 0; i < 6 && i < boxArray.size(); i++) {
                 box[i] = boxArray.get(i).getAsInt();
             }
-            task.box = box;
+            task.setBox(box);
+            if (!task.hasBox && boxArray.size() == 6 && !task.dim.isBlank()
+                    && java.util.Arrays.stream(box).anyMatch(v -> v != 0)) {
+                task.hasBox = true;
+            }
         }
 
         if (root.has("required") && root.get("required").isJsonObject()) {
@@ -526,6 +611,13 @@ public final class TaskData {
             }
         }
 
+        // 2.42 只保存总量，无法推断当时的投影倍率，因此将旧清单视为一份。
+        int saved = cn.materialstockpile.net.ClientOps.parseMultiplier(stringOr(root, "multiplier", "1"));
+        if (saved > 0 && task.required.values().stream().allMatch(n -> n % saved == 0)
+                && task.fillRequired.values().stream().allMatch(n -> n % saved == 0)) {
+            task.multiplier = saved;
+            task.manualMultiplier = Boolean.parseBoolean(stringOr(root, "manualMultiplier", "false"));
+        }
         return task;
     }
 
@@ -563,6 +655,7 @@ public final class TaskData {
         public int cooldown;
         /** 扫到没加载的区块，先停在原地等它加载，别把已有结果当成 0。 */
         public boolean waitingForChunk;
+        public final java.util.Set<String> filter = new java.util.HashSet<>();
         public final Map<String, Integer> accumulator = new HashMap<>();
 
         public void reset() {
@@ -571,6 +664,7 @@ public final class TaskData {
             this.signature = "";
             this.cooldown = 0;
             this.waitingForChunk = false;
+            this.filter.clear();
             this.accumulator.clear();
         }
     }

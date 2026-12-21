@@ -83,15 +83,26 @@ public final class StockpileScanner {
 
     private static BlockProbe probeFor(ServerLevel level) {
         return new BlockProbe() {
+            // 探针只在同一个服务端 tick 内使用，跨 tick 会重新核对区块加载状态。
+            private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+            private int lastX = Integer.MIN_VALUE;
+            private int lastZ = Integer.MIN_VALUE;
+
             @Override
             public boolean isLoaded(int x, int z) {
-                return level.hasChunk(x >> 4, z >> 4);
+                int cx = x >> 4, cz = z >> 4;
+                if (cx == lastX && cz == lastZ) return true;
+                if (!level.hasChunk(cx, cz)) return false;
+                lastX = cx;
+                lastZ = cz;
+                return true;
             }
 
             @Override
             public Container containerAt(int x, int y, int z) {
-                BlockPos pos = new BlockPos(x, y, z);
-                BlockState state = level.getBlockState(pos);
+                BlockState state = level.getBlockState(cursor.set(x, y, z));
+                if (!state.hasBlockEntity()) return null;
+                BlockPos pos = cursor.immutable();
                 // 双箱子：两个方块返回同一个合并容器，只让主半边统计，否则整箱算两遍
                 if (ContainerCounter.isSecondaryHalf(state, pos)) {
                     return null;
@@ -130,6 +141,9 @@ public final class StockpileScanner {
             scan.cursor = 0;
             scan.cooldown = 0;
             scan.accumulator.clear();
+            scan.filter.clear();
+            scan.filter.addAll(task.required.keySet());
+            scan.filter.addAll(task.fillRequired.keySet());
             computeGeometry(task, scan);
             if (scan.volume > MAX_VOLUME) {
                 warnOnce(signature, task, scan.volume);
@@ -146,7 +160,7 @@ public final class StockpileScanner {
             return 0;
         }
 
-        Set<String> filter = task.required.keySet();
+        Set<String> filter = scan.filter;
         int processed = 0;
         scan.waitingForChunk = false;
         while (scan.cursor < scan.volume && processed < budget) {

@@ -6,10 +6,9 @@ import cn.materialstockpile.util.CollectDemand;
 import cn.materialstockpile.util.ItemIds;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -20,7 +19,7 @@ import net.minecraft.world.item.ItemStack;
  * <p>QuickCraft 的收集器只认 Litematica 的材料 HUD。这里做两件事：
  * <ul>
  *   <li>我们的 HUD 算「可见」时，让 QuickCraft 认为有材料列表（它据此接管右键扫描）；</li>
- *   <li>把板子上的缺口补进它的 MaterialRequest 列表（同一种物品它已经有了就跳过，不和 Litematica 重复）。</li>
+ *   <li>按仓库缺口补足 MaterialRequest；Litematica 已请求的同种物品只补差额。</li>
  * </ul>
  *
  * <p>全部走反射：QuickCraft 是可选的，本模组编译期不依赖它。
@@ -33,6 +32,7 @@ public final class QuickCraftBridge {
 
     private static Constructor<?> requestConstructor;
     private static Method stackGetter;
+    private static Method countGetter;
     private static boolean reflectionBroken;
     private static boolean warned;
 
@@ -53,7 +53,8 @@ public final class QuickCraftBridge {
             return false;
         }
         Board board = BoardCache.board();
-        return board != null && !board.isEmpty() && CollectDemand.hasDemand(board.rows);
+        return board != null && !board.isEmpty() && !BoardCache.warehouseTargets().isEmpty()
+                && (CollectDemand.hasDemand(board.visibleRows()) || CollectDemand.hasDemand(board.fillVisibleRows()));
     }
 
     /**
@@ -62,7 +63,7 @@ public final class QuickCraftBridge {
      * @param requests QuickCraft 的 {@code List<MaterialRequest>}（运行时类型擦除，所以这里拿 Object）
      */
     public static void addMissingRequests(List<Object> requests) {
-        if (requests == null || !available()) {
+        if (requests == null || !hudVisible()) {
             return;
         }
         try {
@@ -70,55 +71,49 @@ public final class QuickCraftBridge {
             if (board == null || board.isEmpty()) {
                 return;
             }
-            Map<String, Integer> missing = CollectDemand.missingByItem(board.rows);
-            if (missing.isEmpty()) {
-                return;
-            }
-            if (!ensureReflection()) {
-                return;
-            }
-
-            Set<String> present = new HashSet<>();
-            for (Object request : requests) {
-                String id = itemIdOf(request);
-                if (id != null) {
-                    present.add(id);
-                }
-            }
-
-            for (Map.Entry<String, Integer> entry : missing.entrySet()) {
-                if (present.contains(entry.getKey())) {
-                    continue;
-                }
-                Item item = ItemIds.item(entry.getKey());
-                if (item == null) {
-                    continue;
-                }
-                requests.add(newRequest(new ItemStack(item), entry.getValue()));
-            }
+            appendTargets(requests, board, BoardCache.warehouseTargets());
         } catch (Throwable t) {
             warnOnce(t);
         }
     }
 
-    private static Object newRequest(ItemStack stack, int count) throws Exception {
-        return requestConstructor.newInstance(stack, count);
-    }
-
-    private static String itemIdOf(Object request) {
-        try {
-            Object value = stackGetter.invoke(request);
-            if (!(value instanceof ItemStack stack) || stack.isEmpty()) {
-                return null;
+    /** 原版收集器会先按物品合并目标、再减背包。只追加未被投影 HUD 覆盖的部分。 */
+    static void appendTargets(List<Object> requests, Board board, Map<String, Integer> targets) throws Exception {
+        if (targets.isEmpty() || !ensureReflection()) return;
+        Map<String, Integer> remaining = new LinkedHashMap<>(targets);
+        // 背包已满足的项目不占用本轮 64 项额度，仍将原始目标传给 QuickCraft。
+        remaining.keySet().retainAll(CollectDemand.warehouseTargets(board).keySet());
+        for (Object request : requests) {
+            if (request == null || !stackGetter.getDeclaringClass().isInstance(request)) continue;
+            ItemStack stack = (ItemStack) stackGetter.invoke(request);
+            if (stack == null || stack.isEmpty()) continue;
+            int existing = Math.max(0, (int) countGetter.invoke(request));
+            String key = cn.materialstockpile.util.ItemSignature.keyOf(stack);
+            remaining.computeIfPresent(key, (id, count) -> Math.max(0, count - existing));
+        }
+        int added = 0;
+        for (var entry : remaining.entrySet()) {
+            if (added >= CollectDemand.MAX_ITEMS) break;
+            if (entry.getValue() <= 0) continue;
+            String key = entry.getKey();
+            ItemStack template;
+            if (cn.materialstockpile.util.ItemSignature.hasVariant(key)) {
+                ItemStack sample = HudFillIcons.icon(board, key);
+                if (sample == null || sample.isEmpty()) continue;
+                template = sample.copy();
+                template.setCount(1);
+            } else {
+                Item item = ItemIds.item(key);
+                if (item == null) continue;
+                template = new ItemStack(item);
             }
-            return ItemIds.of(stack.getItem());
-        } catch (Throwable t) {
-            return null;
+            requests.add(requestConstructor.newInstance(template, entry.getValue()));
+            added++;
         }
     }
 
     private static boolean ensureReflection() {
-        if (requestConstructor != null && stackGetter != null) {
+        if (requestConstructor != null && stackGetter != null && countGetter != null) {
             return true;
         }
         if (reflectionBroken) {
@@ -129,6 +124,7 @@ public final class QuickCraftBridge {
             Class<?> requestClass = Class.forName(REQUEST_CLASS, false, loader);
             requestConstructor = requestClass.getConstructor(ItemStack.class, int.class);
             stackGetter = requestClass.getMethod("stack");
+            countGetter = requestClass.getMethod("count");
             return true;
         } catch (Throwable t) {
             reflectionBroken = true;

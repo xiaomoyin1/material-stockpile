@@ -38,6 +38,20 @@ public final class CollectDemand {
         return out;
     }
 
+    /** 由原始仓库快照生成目标，QuickCraft 会自己扣背包。建筑和填充物中相同的键只发一条请求。 */
+    public static Map<String, Integer> warehouseTargets(Board board) {
+        Map<String, Integer> out = new LinkedHashMap<>();
+        for (Board.Row row : board.rows) {
+            if (!board.isIgnored(row.id()) && row.missing() > 0) out.put(row.id(), row.missing());
+        }
+        for (Board.Row row : board.fillRows) {
+            if (!board.isFillIgnored(row.id()) && row.missing() > 0) {
+                out.merge(row.id(), row.missing(), Integer::sum);
+            }
+        }
+        return out;
+    }
+
     /** 板子现在是不是「有活要干」：有材料且还有缺口。 */
     public static boolean hasDemand(List<Board.Row> rows) {
         if (rows == null) {

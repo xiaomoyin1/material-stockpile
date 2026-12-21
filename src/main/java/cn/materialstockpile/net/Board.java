@@ -17,6 +17,7 @@ import java.util.Map;
 public final class Board {
     /** 任务 id（投影放置的 hashId）。 */
     public String id = "";
+    public int multiplier = 1;
     /** 任务名，一般就是投影名字。 */
     public String name = "";
     /** 来源投影文件名（例如 {@code 主塔.litematic}），没有就空着。 */
@@ -80,7 +81,7 @@ public final class Board {
 
     /** 填充物面板的排序：没齐的在前，忽略的在后。 */
     public List<Row> sortedFillDisplay() {
-        List<Row> list = new ArrayList<>(this.fillVisibleRows());
+        List<Row> list = new ArrayList<>(this.fillRows);
         list.sort(Comparator.comparingInt((Row row) -> isFillIgnored(row.id()) ? 2 : (row.done() ? 1 : 0))
                 .thenComparing(Comparator.comparingInt(Row::missing).reversed())
                 .thenComparing(Row::id));
@@ -185,6 +186,22 @@ public final class Board {
     }
 
     /** 0.0 ~ 1.0，按「需求 - 缺口」算，多出来的存货不会让进度超过 100%。 */
+    public boolean hasVisibleClaim(String me) {
+        for (Row row : this.rows) if (!isIgnored(row.id()) && row.claimBy(me) > 0) return true;
+        for (Row row : this.fillRows) if (!isFillIgnored(row.id()) && row.claimBy(me) > 0) return true;
+        return false;
+    }
+
+    public boolean allComplete() {
+        return !isEmpty() && totalMissing() == 0 && fillTotalMissing() == 0;
+    }
+
+    /** HUD 和任务目录显示两页总进度，面板仍分别列出各页需求。 */
+    public double combinedProgress() {
+        long total = totalNeed() + fillTotalNeed();
+        return total == 0 ? 1.0 : 1.0 - (double) (totalMissing() + fillTotalMissing()) / total;
+    }
+
     public double progress() {
         long need = this.totalNeed();
         if (need <= 0) {
@@ -207,28 +224,57 @@ public final class Board {
         return list;
     }
 
-    /**
-     * HUD / 界面用的稳定顺序：按**需求**从大到小排。
-     *
-     * <p>和 {@link #sortedRows} 的区别：这里不按缺口排，所以收材料的过程中行不会上下跳，
-     * 只有某一项真的收齐了（{@code missingOnly} 下）才会整行消失。
-     */
+    /** 背包发生变化时，在原始仓库快照的基础上重新合并。 */
+    public Board withCarried(Map<String, Integer> counts) {
+        // Row 是不可变的。共享旧行，只有带额外数量的行才新建，绝不把背包写回仓库快照。
+        if (counts.isEmpty()) return this;
+        Board view = new Board();
+        view.id = id;
+        view.name = name;
+        view.fileName = fileName;
+        view.multiplier = multiplier;
+        view.editor = editor;
+        view.dim = dim;
+        view.hasBox = hasBox;
+        view.boxLoaded = boxLoaded;
+        view.scanPercent = scanPercent;
+        view.box = box.clone();
+        view.ignored.addAll(ignored);
+        view.fillIgnored.addAll(fillIgnored);
+        view.fillSamples.putAll(fillSamples);
+        view.rows.addAll(rows);
+        view.fillRows.addAll(fillRows);
+        view.addStored(counts);
+        return view;
+    }
+
     /**
      * 把「身上带着的材料」并进已收集数量（只用于显示，不改存档）。
      *
      * <p>{@code extra} 是 物品 id -> 数量；不在板子上的物品会被忽略。
      */
     public void addStored(Map<String, Integer> extra) {
-        if (extra == null || extra.isEmpty() || this.rows.isEmpty()) {
-            return;
+        if (extra == null || extra.isEmpty()) return;
+        java.util.Set<String> fillIds = new java.util.HashSet<>();
+        for (Row row : this.fillRows) {
+            if (!isFillIgnored(row.id())) fillIds.add(row.id());
         }
-        List<Row> adjusted = new ArrayList<>(this.rows.size());
-        for (Row row : this.rows) {
-            int add = extra.getOrDefault(row.id(), 0);
-            adjusted.add(add == 0 ? row : new Row(row.id(), row.need(), row.got() + add, row.claims()));
-        }
-        this.rows.clear();
-        this.rows.addAll(adjusted);
+        Map<String, Integer> left = new java.util.HashMap<>(extra);
+        this.rows.replaceAll(row -> {
+            if (isIgnored(row.id())) return row;
+            int count = left.getOrDefault(row.id(), 0);
+            int add = fillIds.contains(row.id()) ? Math.min(count, row.missing()) : count;
+            if (add <= 0) return row;
+            left.put(row.id(), count - add);
+            return withExtra(row, add);
+        });
+        this.fillRows.replaceAll(row -> isFillIgnored(row.id()) ? row
+                : withExtra(row, left.getOrDefault(row.id(), 0)));
+    }
+
+    private static Row withExtra(Row row, int add) {
+        if (add <= 0) return row;
+        return new Row(row.id(), row.need(), (int) Math.min(Integer.MAX_VALUE, (long) row.got() + add), row.claims());
     }
 
     /**
@@ -258,6 +304,7 @@ public final class Board {
     public String toJson() {
         JsonObject root = new JsonObject();
         root.addProperty("kind", "board");
+        root.addProperty("multiplier", this.multiplier);
         root.addProperty("id", this.id == null ? "" : this.id);
         root.addProperty("name", this.name == null ? "" : this.name);
         root.addProperty("file", this.fileName == null ? "" : this.fileName);
@@ -345,10 +392,11 @@ public final class Board {
             }
             JsonObject root = parsed.getAsJsonObject();
             board.id = optString(root, "id");
+            board.multiplier = Math.max(1, (int) optLong(root, "multiplier", 1));
             board.name = optString(root, "name");
             board.fileName = optString(root, "file");
             board.hasBox = root.has("hasBox") && root.get("hasBox").getAsBoolean();
-        board.boxLoaded = !root.has("loaded") || root.get("loaded").getAsBoolean();
+            board.boxLoaded = !root.has("loaded") || root.get("loaded").getAsBoolean();
             board.dim = optString(root, "dim");
             board.editor = optString(root, "editor");
             board.scanPercent = (int) optLong(root, "scan", 100);

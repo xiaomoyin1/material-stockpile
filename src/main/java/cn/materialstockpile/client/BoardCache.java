@@ -15,6 +15,10 @@ import com.google.gson.JsonParser;
 public final class BoardCache {
     private static volatile TaskList tasks = new TaskList();
     private static volatile Board board = new Board();
+    private static Board warehouse = board;
+    private static java.util.Map<String, Integer> lastCarried = java.util.Map.of();
+    private static int inventoryVersion;
+    private static volatile java.util.Map<String, Integer> warehouseTargets = java.util.Map.of();
     private static volatile String selectedId = "";
     private static volatile long receivedAtMillis;
     /** 本会话有没有收到过服务端的报文：收到过就说明服务端装了模组，不该走本地模式。 */
@@ -38,15 +42,29 @@ public final class BoardCache {
                 tasks = TaskList.fromJson(json);
             } else {
                 Board parsed = Board.fromJson(json);
-                if (ClientConfig.get().countCarried) {
-                    parsed.addStored(carriedCounts());
-                }
-                board = parsed;
+                var targets = cn.materialstockpile.util.CollectDemand.warehouseTargets(parsed);
+                warehouse = parsed;
+                warehouseTargets = targets;
+                lastCarried = ClientConfig.get().countCarried && !parsed.isEmpty() ? carriedCounts() : java.util.Map.of();
+                board = parsed.withCarried(lastCarried);
                 selectedId = parsed.id == null ? "" : parsed.id;
             }
             receivedAtMillis = System.currentTimeMillis();
         } catch (Throwable ignored) {
             // 坏报文直接忽略，绝不让渲染线程崩
+        }
+    }
+
+    /** 背包变化仅影响当前玩家，无需等待下一次服务器广播。 */
+    static void refreshCarried(int version, boolean periodic) {
+        if (warehouse.isEmpty()) return;
+        boolean enabled = ClientConfig.get().countCarried;
+        if (enabled && !periodic && version == inventoryVersion) return;
+        inventoryVersion = version;
+        var counts = enabled ? carriedCounts() : java.util.Map.<String, Integer>of();
+        if (!lastCarried.equals(counts)) {
+            lastCarried = counts;
+            board = warehouse.withCarried(counts);
         }
     }
 
@@ -74,6 +92,10 @@ public final class BoardCache {
         return counts;
     }
 
+    static java.util.Map<String, Integer> warehouseTargets() {
+        return warehouseTargets;
+    }
+
     public static TaskList tasks() {
         return tasks;
     }
@@ -90,6 +112,9 @@ public final class BoardCache {
     public static void select(String taskId) {
         selectedId = taskId == null ? "" : taskId;
         board = new Board();
+        warehouse = board;
+        lastCarried = java.util.Map.of();
+        warehouseTargets = java.util.Map.of();
         if (!selectedId.isBlank()) {
             NetRoute.send(ClientOps.select(selectedId));
         }
@@ -98,6 +123,9 @@ public final class BoardCache {
     public static void clear() {
         tasks = new TaskList();
         board = new Board();
+        warehouse = board;
+        lastCarried = java.util.Map.of();
+        warehouseTargets = java.util.Map.of();
         selectedId = "";
         receivedAtMillis = 0L;
         serverSeen = false;

@@ -51,9 +51,13 @@ public final class StockpileState {
             return existing;
         }
         TaskData created = new TaskData();
-        created.id = taskId;
-        this.tasks.put(taskId, created);
+        addTask(taskId, created);
         return created;
+    }
+
+    void addTask(String id, TaskData task) {
+        task.id = normalizeId(id);
+        this.tasks.put(task.id, task);
     }
 
     public boolean removeTask(String id) {
@@ -98,9 +102,14 @@ public final class StockpileState {
             for (Map<String, Integer> byPlayer : task.claims.values()) {
                 players.addAll(byPlayer.keySet());
             }
+            for (Map<String, Integer> byPlayer : task.fillClaims.values()) {
+                players.addAll(byPlayer.keySet());
+            }
             list.tasks.add(new TaskList.Summary(
                     task.id, task.name, task.fileName, task.editor, task.requiredCount(),
-                    task.requiredTotal(), task.missingTotal(), players.size(), task.hasBox));
+                    task.requiredTotal() + task.requiredTotal(TaskData.LIST_FILL),
+                    task.missingTotal() + task.missingTotal(TaskData.LIST_FILL),
+                    players.size(), task.hasBox, task.multiplier()));
         }
         return list;
     }
