@@ -6,16 +6,22 @@
 支持**多份任务**（一份投影一份，和共享原理图一样）：大家各自选一份跟进，
 还能**认领**具体的材料——谁负责收什么，板上写得清清楚楚。
 
-- 游戏版本：Minecraft **26.2**（Fabric Loader 0.20.x，Java 25）
-- 前置：
-  - **客户端**：Litematica ≥ 0.28.3、MaLiLib ≥ 0.29.2、Fabric API（HUD 用到 `fabric-rendering-v1`）
-  - **服务端必须安装本模组**（清点箱子、存任务、校验认领都在服务端）；服务端只需要 Fabric API，**不需要** Litematica / MaLiLib
-- 客户端和服务端都装不上/没装服务端时：备货板会直接提示「服务器没有安装本模组」，功能不可用（没有本地模式）
-- 服务端和客户端装的是**同一个 jar**，按环境自动只启用自己那半
+## 2.43.1 下载与安装
 
-## 2.43.0 使用备货倍数
+在 Litematica 主菜单里，**备货板** 位于**第三列第三行**，与「加载原理图」同一行，在「打开原理图文件夹」右边。其他模组的按钮保留原位。若这个格子被占用，备货板会向下找空位。也可随时按 **M + Z** 打开。
 
-1. 客户端与服务器都更新为 `material_stockpile-2.43.0+mc26.2.jar`，移出旧版，保留世界目录的 `material_stockpile.json`。
+客户端与服务端都使用 Java 25，并安装同一行对应的 JAR 和 Fabric API。下表列出本次离线校验使用的版本。客户端另装 Litematica 和 MaLiLib。
+
+| Minecraft | 备货板 JAR | Fabric Loader | Fabric API | Litematica | MaLiLib | 校验记录 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 26.1.2 | [2.43.1 + mc26.1.2](release/material_stockpile-2.43.1+mc26.1.2.jar) | 0.19.2 | 0.155.3+26.1.2 | 0.27.14 | 0.28.12 | [26.1.2](verification-26.1.2.txt) |
+| 26.2 | [2.43.1 + mc26.2](release/material_stockpile-2.43.1+mc26.2.jar) | 0.20.1 | 0.161.2+26.2 | 0.28.4 | 0.29.3 | [26.2](verification.txt) |
+
+多人游戏需要服务器安装本模组来清点箱子、保存任务和校验认领。测试在离线 JVM 中完成，尚未在游戏中检查按钮或进行多人联机测试。26.1.2 未核对可选的 QuickCraft 接口，26.2 跳过了需要 Fabric 运行环境的 MaLiLib 配置对象检查。
+
+## 使用备货倍数
+
+1. 客户端与服务器都更新到上表对应的版本，移出旧版 JAR，保留世界目录的 `material_stockpile.json`。
 2. 按 **M + Z**，选中现有任务，或者从投影、文件新建任务。点第一行的 **备货倍数**，输入正整数，预览两张清单的目标数量，按回车或确定。按 Esc 可取消。
 3. 输入 **3** 表示总共收集三份。每份需要 64 块石头和 6 个苹果时，三份目标是 192 块石头和 18 个苹果。仓库已有 40 块石头、8 个苹果时，剩余 152 块和 10 个。改为 **2** 后目标是 128 块和 12 个，改回 **1** 即恢复单份。
 
@@ -41,23 +47,20 @@
 
 ### 前置 mod 清单
 
-| 装哪边 | mod | 版本（本机实测） | 下载 |
-| --- | --- | --- | --- |
-| 客户端 | Fabric Loader | 0.20.1 | https://fabricmc.net/use/installer/ |
-| 客户端 + 服务端 | Fabric API | 0.161.0+26.2 | https://modrinth.com/mod/fabric-api |
-| 客户端 | MaLiLib | 0.29.3 | https://modrinth.com/mod/malilib |
-| 客户端 | Litematica | 0.28.4 | https://modrinth.com/mod/litematica |
-| 客户端（可选） | QuickCraft | 1.0.5 | 作者发布页（本模组只做联动，不强制） |
+| 安装位置 | 前置模组 | 下载 |
+| --- | --- | --- |
+| 客户端和服务端 | Fabric Loader | https://fabricmc.net/use/installer/ |
+| 客户端和服务端 | Fabric API | https://modrinth.com/mod/fabric-api |
+| 客户端 | MaLiLib | https://modrinth.com/mod/malilib |
+| 客户端 | Litematica | https://modrinth.com/mod/litematica |
+| 客户端（可选） | QuickCraft | 作者发布页，26.2 离线校验使用 1.0.5-serversort |
 
 > 前置 mod 请到作者的原发布页下载（上面给的是官方链接），本仓库**不再二次分发**它们的 jar，
 > 避免版本错配和授权问题。装完客户端进游戏，`mods` 列表里能看到 Litematica / MaLiLib / Fabric API 即可。
 
 ---
 
-| 放哪 | 路径 | 需要的文件 |
-| --- | --- | --- |
-| 客户端 | `F:\我的世界\versions\26.2-Fabric 0.20.1\mods\` | `material_stockpile-2.43.0+mc26.2.jar` + 上面那几个前置 |
-| 服务端 | 服务器目录 `mods\` | `material_stockpile-2.43.0+mc26.2.jar` + `fabric-api`（或至少 `fabric-networking-api-v1`、`fabric-lifecycle-events-v1` 两个模块） |
+将备货板 JAR 和需要的前置模组放到对应游戏实例或服务器的 `mods` 目录。每个实例只保留一个与 Minecraft 版本匹配的备货板 JAR。
 
 服务端进游戏后 `logs/latest.log` 里能看到 `[备货板] 已加载`；第一次跑会在
 存档目录生成 `material_stockpile.json`，在 `config/` 生成 `material_stockpile-server.json`。
@@ -93,8 +96,7 @@
 ## 第一次用
 
 **入口**：
-- **Litematica 投影编辑器主菜单**：「配置菜单」和「Syncmatics 菜单」中间新加的 **「备货板」** 按钮
-  （它会把 Syncmatica 那一列整体右移一格，给你腾出位置）；
+- 在 **Litematica 主菜单** 第三列第三行点击 **「备货板」**。
 - **投影配置菜单**（选中投影 → 配置）右下角的「备货板」按钮——点进去会自动切到这份投影对应的任务；
 - 任意时候按 **M + Z**。
 
@@ -322,14 +324,10 @@ MaLiLib 的 `GuiConfigsBase`，所以外观、hover 说明、每项右边的重�
 
 | Mixin | 目标 | 干什么 |
 | --- | --- | --- |
-| `MixinGuiMainMenuLayout` | `GuiBase`（`instanceof GuiMainMenu` 限定） | 在主菜单「配置菜单」和「Syncmatics 菜单」之间插一列「备货板」，并把右边那列整体右移一格 |
+| `MixinGuiMainMenuLayout` | `GuiBase`（仅 `GuiMainMenu`） | 在第三列第三行放置「备货板」，避开其他模组的按钮 |
 | `MixinGuiPlacementConfiguration` | `GuiPlacementConfiguration` | 在投影配置菜单右下角加「备货板」，带上下文直接切到这份投影的任务 |
 
-**为什么主菜单那个要拖到"首帧渲染"才插**：主菜单的按钮是 Litematica 和 Syncmatica 各自在
-`initGui` 里加的，谁先谁后取决于 Mixin 的合并顺序，靠不住。改成第一帧渲染时补一次——
-那时所有模组的按钮都已就位，就能确定地把 x ≥ 第 3 列（`52 + 按钮宽*2`）的按钮右移
-`按钮宽 + 20`，再把我们的按钮放进空出来的格子。列位置的计算抽在 `MenuLayout` 里，
-`verify.ps1` 会用"第 2 列右边界 + 20 = 第 3 列左边界"这条不变量来校验它没算错。
+首帧渲染时，`MenuLayout` 从第一列第三行的「加载原理图」读取按钮宽高，按两列间距定位「备货板」。例如按钮宽 93 时，目标 GUI 坐标为 (238, 74)。布局计算与界面语言无关，也无需安装提供「打开原理图文件夹」按钮的模组。
 
 三层保护，最坏情况只是「没这个按钮」：
 
@@ -343,7 +341,7 @@ MaLiLib 的 `GuiConfigsBase`，所以外观、hover 说明、每项右边的重�
 
 ## 自己构建 / 校验
 
-不依赖 Gradle、不联网，直接用整合包里现成的 jar 编译：
+构建使用 JDK 25 及整合包内的 JAR。默认构建 26.2。要构建 26.1.2，可将构建命令换为 `powershell -ExecutionPolicy Bypass -File build.ps1 -VersionDir "26.1.2-Fabric 0.19.2"`，版本目录名按本机安装情况填写。可通过 `-ModLibDir` 指定单独存放 Fabric API、Litematica 和 MaLiLib 的目录，保留模组原始文件名。脚本读取游戏 JAR 内的版本信息来选择 HUD 接口、包名和依赖。每次构建后运行校验，校验使用最近一次构建的版本。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
@@ -356,7 +354,7 @@ powershell -ExecutionPolicy Bypass -File verify.ps1
   元数据、板子 JSON（含认领明细）、**多任务目录 / 玩家选择 / 老存档迁移**、
   **认领规则**（超额拒绝、可撤销、可调低）、容器清点（潜影盒、收纳袋、嵌套深度、过滤）、
   材料条目→需求表、**多任务扫描状态机**（共享预算、冷却重启、变更才发布、区域隔离、超大区域拒绝）、
-  HUD 四角坐标、**主菜单列位置**（插列后间距不变）、**文件任务 id**（路径归一化 / 小写 / 超长摘要 / 稳定）、**认领文字**（玩家名拼接 / 「等N人」收尾 / 千分位）、**HUD 排序**（自己认领的排最前、其余保持原序）、**文件名处理**（路径取段 / 中间省略 / 大小写比较）、**潜影盒换算**（27 格 × 堆叠上限 / 向上取整 / 不满一盒退回个数 / 超大数量不溢出 / HUD 紧凑写法）、**批量认领计算**（新增额度 = 缺口减去已有认领 / 只提交有变化的项 / 单次上限 64）、**界面排序**（收齐的排最后 / 未收齐按需求）、**滚动条拖动**（比例换算 / 两端夹取）、**忽略材料**（不计需求/缺口 / 存档往返 / 报文）、**框选行区间**（拖拽区域转行号 / 滚动偏移 / 越界夹取）、**区块未加载时保留统计**（暂停扫描 / 不清零 / 快照标记）、**双箱子只算一次**（左右半边去重）、**配置面板**（语言键覆盖 / 继承 MaLiLib 配置基类）、**客户端配置默认值**（两个热键、HUD 锚点、盒数模式）、**QuickCraft 联动**（缺口换算 + 注入点 + 用真实 jar 核对它的接口）、
+  HUD 四角坐标、**主菜单位置**（第三列第三行、按钮宽度变化、控件冲突、窄窗口）、**文件任务 id**（路径归一化 / 小写 / 超长摘要 / 稳定）、**认领文字**（玩家名拼接 / 「等N人」收尾 / 千分位）、**HUD 排序**（自己认领的排最前、其余保持原序）、**文件名处理**（路径取段 / 中间省略 / 大小写比较）、**潜影盒换算**（27 格 × 堆叠上限 / 向上取整 / 不满一盒退回个数 / 超大数量不溢出 / HUD 紧凑写法）、**批量认领计算**（新增额度 = 缺口减去已有认领 / 只提交有变化的项 / 单次上限 64）、**界面排序**（收齐的排最后 / 未收齐按需求）、**滚动条拖动**（比例换算 / 两端夹取）、**忽略材料**（不计需求/缺口 / 存档往返 / 报文）、**框选行区间**（拖拽区域转行号 / 滚动偏移 / 越界夹取）、**区块未加载时保留统计**（暂停扫描 / 不清零 / 快照标记）、**双箱子只算一次**（左右半边去重）、**配置面板**（语言键覆盖 / 继承 MaLiLib 配置基类）、**客户端配置默认值**（两个热键、HUD 锚点、盒数模式）、**QuickCraft 联动**（缺口换算 + 注入点 + 用真实 jar 核对它的接口）、
   **Mixin 注入点**（读字节码核对 `@Mixin` 目标 / `@Inject` 方法 / 注入点 / 配置与插件）、
   报文编解码与裁剪。
 - 有一条**只能进游戏验**：从 `.litematic` 读文件算材料（`createFromFile` + 材料列表）——
@@ -407,6 +405,8 @@ material_stockpile/
 ├─ tools/
 │  ├─ VerifyMod.java             # 离线校验入口
 │  └─ gamedir.txt                # 默认游戏目录（UTF-8）
+├─ src/mc2612/                   # Minecraft 26.1.2 的 HUD 隐藏判断
+├─ src/mc262/                    # Minecraft 26.2 的 HUD 隐藏判断
 └─ src/main/
    ├─ java/cn/materialstockpile/
    │  ├─ MaterialStockpile.java            # 主入口（双端）
@@ -425,11 +425,11 @@ material_stockpile/
    │  ├─ client/StockpileHud.java          # HUD（默认右下角）
    │  ├─ client/HudAnchor.java             # 四角定位的纯函数
    │  ├─ client/HudOrder.java              # HUD 里「自己认领的排最前」
-   │  ├─ client/MenuLayout.java             # 主菜单列位置计算（插列用）
+   │  ├─ client/MenuLayout.java             # 主菜单第三列第三行及冲突检测
    │  ├─ client/StockpileScreen.java       # 两栏界面：任务列表 + 材料/认领
    │  ├─ client/StockpileFileBrowserScreen.java # 从磁盘 .litematic 建任务（免加载）
    │  ├─ client/BoardCache.java / ClientConfig.java / Keybinds.java / ModPresence.java
-   │  ├─ mixin/MixinGuiMainMenuLayout.java   # 主菜单里插一列（配置菜单 ↔ Syncmatics 菜单）
+   │  ├─ mixin/MixinGuiMainMenuLayout.java   # 主菜单备货板入口
    │  ├─ mixin/MixinGuiPlacementConfiguration.java  # 投影配置菜单右下角的「备货板」按钮
    │  ├─ mixin/StockpileMixinPlugin.java   # 缺前置时跳过整套 mixin
    │  ├─ mixin/MixinQuickCraftMaterialLists.java  # 让 QuickCraft 的收集器看到我们的板子

@@ -74,7 +74,7 @@ public final class StockpileHud implements HudElement {
         if (minecraft.player == null || minecraft.level == null) {
             return;
         }
-        if (minecraft.gui != null && minecraft.gui.hud != null && minecraft.gui.hud.isHidden()) {
+        if (HudVisibility.isHidden(minecraft)) {
             return;
         }
         ClientConfig config = ClientConfig.get();

@@ -1,17 +1,19 @@
-Material Stockpile 2.43.0  |  Minecraft 26.2
+Material Stockpile 2.43.1  |  Minecraft 26.2
 JDK 25.0.5 / Fabric Loader 0.20.1 / Fabric API 0.161.2+26.2
 Litematica 0.28.4 / MaLiLib 0.29.3 / QuickCraft 1.0.5-serversort
-SHA-256  BF322D797F0E69699B4FE274AF5295F0DEF7A33D7CB87579F4E5209DC8A65B0C
+SHA-256  6F757E418F5A2C82EEE3CCD62C9C5723A4A5DCE24A1270F430E92DE4F62ACDA1
 
 Offline verification using the packaged mod JAR. No game UI or multiplayer session was launched.
+JAR validation and archive integrity checks passed.
 The MaLiLib runtime configuration check requires a Fabric game instance and is skipped.
 
 [PASS] fabric.mod.json 已打进包里
 [PASS] mod id == material_stockpile
 [PASS] environment == *
-[PASS] version == 2.43.0
+[PASS] version == 2.43.1
 [PASS] 主入口可加载: cn.materialstockpile.MaterialStockpile
 [PASS] 客户端入口可加载: cn.materialstockpile.client.MaterialStockpileClient
+[PASS] 依赖与当前 Minecraft 26.2 匹配
 [PASS] 依赖 fabric-networking-api-v1
 [PASS] 依赖 fabric-lifecycle-events-v1
 [PASS] 不强行依赖 litematica（服务端也要能跑）
@@ -195,14 +197,16 @@ The MaLiLib runtime configuration check requires a Fabric game instance and is s
 [PASS] 六种锚点都有中文名
 [PASS] 面板比屏幕大时不出现负坐标
 -- 主菜单列位置 --
-[PASS] 第 2 列起点 = 12 + 宽 + 20
-[PASS] 第 3 列起点 = 52 + 宽*2
-[PASS] 原布局里第 2 列和第 3 列正好隔一个列间距
-[PASS] 右移量 = 按钮宽 + 列间距
-[PASS] 插入后我们的右边界与被右移的列之间也是一个列间距
-[PASS] 所需右边界比我们的右边界更靠右
-[PASS] 宽度异常时兜底不小于 80
-[PASS] 列位置随宽度单调增长
+[PASS] 第三列第三行，紧邻打开原理图文件夹
+[PASS] 不依赖其他模组提供文件夹按钮
+[PASS] 仅需容纳三列，第一行保留原位
+[PASS] 沿用当前语言的实际按钮宽度
+[PASS] 目标被占只下移备货板
+[PASS] 避开跨行覆盖的控件
+[PASS] 窗口太窄时不越界
+[PASS] 窗口太矮时不越界
+[PASS] 无空位时保留快捷键
+[PASS] 无有效锚点时不遮挡其他控件
 -- 文件名处理 --
 [PASS] 取最后一段（正斜杠）
 [PASS] 取最后一段（反斜杠）
@@ -463,8 +467,8 @@ The MaLiLib runtime configuration check requires a Fabric game instance and is s
 [PASS] 单次最多喂 64 种材料
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 的 @Mixin 指向 com.yiyihehe.quickcraft.litematica.QuickLitematicaMaterialLists
-[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 getVisibleMaterialRequests @RETURN
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 hasVisibleMaterialLists @RETURN
+[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 getVisibleMaterialRequests @RETURN
 [PASS] QuickCraft mixin 配置已打进包里
 [PASS] QuickCraft 有 getVisibleMaterialRequests(Player)
 [PASS] QuickCraft 有 hasVisibleMaterialLists(Player)
@@ -478,8 +482,8 @@ The MaLiLib runtime configuration check requires a Fabric game instance and is s
 -- Mixin 注入点 --
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 的 @Mixin 指向 fi.dy.masa.malilib.gui.GuiBase
-[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 initGui @HEAD
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 extractRenderState @HEAD
+[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 initGui @HEAD
 [PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 的 @Mixin 指向 fi.dy.masa.litematica.gui.GuiPlacementConfiguration
 [PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 注入 initGui @RETURN
@@ -488,9 +492,12 @@ The MaLiLib runtime configuration check requires a Fabric game instance and is s
 [PASS] GuiBase.buttons 仍是 private final List
 [PASS] GuiBase 提供 addButton
 [PASS] GuiBase 提供 getScreenWidth
-[PASS] ButtonBase 可以改 x（右侧按钮右移用）
+[PASS] GuiBase 提供 getScreenHeight
+[PASS] ButtonBase 支持 getX
+[PASS] ButtonBase 支持 getY
+[PASS] ButtonBase 支持 getWidth
+[PASS] ButtonBase 支持 getHeight
 [PASS] GuiMainMenu 有 initGui()
-[PASS] ButtonType 有 getDisplayName()（复刻列宽公式要用）
 [PASS] GuiPlacementConfiguration 有 initGui()
 [PASS] placement 字段仍公开且是 SchematicPlacement
 [PASS] SchematicPlacement 有 getHashId()
@@ -511,4 +518,4 @@ The MaLiLib runtime configuration check requires a Fabric game instance and is s
 [PASS] 512 项任务完整发送
 [PASS] 预算不足不生成残缺任务
 [PASS] 超出种类上限明确拒绝
-RESULT: 475 passed, 0 failed
+RESULT: 481 passed, 0 failed

@@ -4,6 +4,7 @@ import cn.materialstockpile.client.HudAnchor;
 import cn.materialstockpile.client.HudOrder;
 import cn.materialstockpile.client.LitematicaBridge;
 import cn.materialstockpile.client.MenuLayout;
+import cn.materialstockpile.client.MenuLayout.Slot;
 import cn.materialstockpile.net.Board;
 import cn.materialstockpile.net.ClientOps;
 import cn.materialstockpile.net.Payloads;
@@ -157,7 +158,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.43.0", "2.43.0".equals(meta.get("version").getAsString()));
+            check("version == 2.43.1", "2.43.1".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -165,6 +166,10 @@ public final class VerifyMod {
             check("客户端入口可加载: " + clientEntry, loads(clientEntry));
 
             com.google.gson.JsonObject depends = meta.getAsJsonObject("depends");
+            SharedConstants.tryDetectVersion();
+            String mc = SharedConstants.getCurrentVersion().id();
+            check("依赖与当前 Minecraft " + mc + " 匹配",
+                    ("~" + mc + "-").equals(depends.get("minecraft").getAsString()));
             check("依赖 fabric-networking-api-v1", depends.has("fabric-networking-api-v1"));
             check("依赖 fabric-lifecycle-events-v1", depends.has("fabric-lifecycle-events-v1"));
             check("不强行依赖 litematica（服务端也要能跑）", !depends.has("litematica"));
@@ -811,26 +816,30 @@ public final class VerifyMod {
     }
 
     // ------------------------------------------------------------------
-    // 主菜单列位置（把「备货板」插到第 2、3 列之间）
+    // 主菜单第三列第三行
     // ------------------------------------------------------------------
 
     private static void checkMenuLayout() {
-        int width = 120;
-        check("第 2 列起点 = 12 + 宽 + 20", MenuLayout.secondColumnX(width) == 12 + width + 20);
-        check("第 3 列起点 = 52 + 宽*2", MenuLayout.syncColumnX(width) == 52 + width * 2);
-        check("原布局里第 2 列和第 3 列正好隔一个列间距",
-                MenuLayout.syncColumnX(width) - (MenuLayout.secondColumnX(width) + width)
-                        == MenuLayout.COLUMN_GAP);
-        check("右移量 = 按钮宽 + 列间距", MenuLayout.shiftAmount(width) == width + MenuLayout.COLUMN_GAP);
-
-        int slot = MenuLayout.syncColumnX(width);
-        int shiftedSyncColumn = slot + MenuLayout.shiftAmount(width);
-        check("插入后我们的右边界与被右移的列之间也是一个列间距",
-                shiftedSyncColumn - (slot + width) == MenuLayout.COLUMN_GAP);
-        check("所需右边界比我们的右边界更靠右", MenuLayout.requiredRightEdge(width) > slot + width);
-        check("宽度异常时兜底不小于 80", MenuLayout.sanitizeButtonWidth(0) >= 80);
-        check("列位置随宽度单调增长",
-                MenuLayout.syncColumnX(140) > MenuLayout.syncColumnX(120));
+        Slot anchor = new Slot(12, 74, 93, 20);
+        Slot sync = new Slot(238, 30, 93, 20);
+        Slot folder = new Slot(125, 74, 93, 20);
+        List<Slot> menu = List.of(anchor, folder, sync, new Slot(238, 52, 93, 20));
+        Slot target = new Slot(238, 74, 93, 20);
+        check("第三列第三行，紧邻打开原理图文件夹", target.equals(MenuLayout.findSlot(menu, 1280, 685)));
+        check("不依赖其他模组提供文件夹按钮", target.equals(MenuLayout.findSlot(List.of(anchor), 1280, 685)));
+        check("仅需容纳三列，第一行保留原位", target.equals(MenuLayout.findSlot(menu, 339, 102))
+                && sync.equals(menu.get(2)) && folder.equals(menu.get(1)));
+        check("沿用当前语言的实际按钮宽度", new Slot(332, 74, 140, 20).equals(
+                MenuLayout.findSlot(List.of(new Slot(12, 74, 140, 20)), 640, 320)));
+        check("目标被占只下移备货板", new Slot(238, 96, 93, 20).equals(
+                MenuLayout.findSlot(List.of(anchor, target), 640, 320)));
+        check("避开跨行覆盖的控件", new Slot(238, 118, 93, 20).equals(
+                MenuLayout.findSlot(List.of(anchor, new Slot(240, 80, 60, 36)), 640, 320)));
+        check("窗口太窄时不越界", MenuLayout.findSlot(menu, 338, 320) == null);
+        check("窗口太矮时不越界", MenuLayout.findSlot(menu, 640, 101) == null);
+        check("无空位时保留快捷键", MenuLayout.findSlot(List.of(anchor, target), 640, 123) == null);
+        check("无有效锚点时不遮挡其他控件", MenuLayout.findSlot(List.of(folder), 640, 320) == null
+                && MenuLayout.findSlot(List.of(new Slot(12, 74, 0, 20)), 640, 320) == null);
     }
 
     // ------------------------------------------------------------------
@@ -1793,17 +1802,15 @@ public final class VerifyMod {
                             fi.dy.masa.malilib.gui.button.IButtonActionListener.class) != null);
             check("GuiBase 提供 getScreenWidth", guiBase.getMethod("getScreenWidth") != null);
 
-            check("ButtonBase 可以改 x（右侧按钮右移用）",
-                    fi.dy.masa.malilib.gui.button.ButtonBase.class.getMethod("setX", int.class) != null);
+            check("GuiBase 提供 getScreenHeight", guiBase.getMethod("getScreenHeight") != null);
+            for (String method : List.of("getX", "getY", "getWidth", "getHeight")) {
+                check("ButtonBase 支持 " + method,
+                        fi.dy.masa.malilib.gui.button.ButtonBase.class.getMethod(method).getReturnType() == int.class);
+            }
 
             Class<?> mainMenu = Class.forName("fi.dy.masa.litematica.gui.GuiMainMenu", false,
                     VerifyMod.class.getClassLoader());
             check("GuiMainMenu 有 initGui()", mainMenu.getDeclaredMethod("initGui") != null);
-            Class<?> buttonType = Class.forName(
-                    "fi.dy.masa.litematica.gui.GuiMainMenu$ButtonListenerChangeMenu$ButtonType", false,
-                    VerifyMod.class.getClassLoader());
-            check("ButtonType 有 getDisplayName()（复刻列宽公式要用）",
-                    buttonType.getMethod("getDisplayName") != null);
 
             Class<?> placementConfig = Class.forName("fi.dy.masa.litematica.gui.GuiPlacementConfiguration", false,
                     VerifyMod.class.getClassLoader());

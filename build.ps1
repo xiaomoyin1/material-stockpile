@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build "Material Stockpile" for Minecraft 26.2 / Fabric.
+    Build "Material Stockpile" for Minecraft 26.2 or 26.1.2 / Fabric.
 
 .DESCRIPTION
     No Gradle, no network: compiles with the local JDK 25 against the jars of the
@@ -20,7 +20,8 @@
 param(
     [string]$GameDir = '',
     [string]$VersionDir = '26.2-Fabric 0.20.1',
-    [string]$JdkHome = ''
+    [string]$JdkHome = '',
+    [string]$ModLibDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,7 +57,7 @@ $jarTool = Join-Path $JdkHome 'bin\jar.exe'
 
 $versionPath = Join-Path $GameDir "versions\$VersionDir"
 $minecraftJar = Join-Path $versionPath "$VersionDir.jar"
-$modsDir = Join-Path $versionPath 'mods'
+$modsDir = if ($ModLibDir) { $ModLibDir } else { Join-Path $versionPath 'mods' }
 $libsDir = Join-Path $GameDir 'libraries'
 
 foreach ($required in @($minecraftJar, $modsDir, $libsDir)) {
@@ -117,16 +118,31 @@ function Get-GameLibraries([string]$versionJsonPath, [string]$libsRoot) {
     return $result
 }
 
-$litematicaJar = Find-ModJar 'litematica-fabric-*.jar'
-$malilibJar = Find-ModJar 'malilib-fabric-*.jar'
-$fabricApiJar = Find-ModJar 'fabric-api-*.jar'
+# Select the HUD implementation and output metadata from the actual game jar.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$gameZip = [IO.Compression.ZipFile]::OpenRead($minecraftJar)
+try {
+    $reader = [IO.StreamReader]::new($gameZip.GetEntry('version.json').Open())
+    try { $mcVersion = ($reader.ReadToEnd() | ConvertFrom-Json).id }
+    finally { $reader.Dispose() }
+} finally {
+    $gameZip.Dispose()
+}
+switch ($mcVersion) {
+    '26.1.2' { $sourceSet = 'mc2612' }
+    '26.2'   { $sourceSet = 'mc262' }
+    default  { throw "Unsupported Minecraft version: $mcVersion" }
+}
+
+$litematicaJar = Find-ModJar "litematica-fabric-$mcVersion-*.jar"
+$malilibJar = Find-ModJar "malilib-fabric-$mcVersion-*.jar"
+$fabricApiJar = Find-ModJar "fabric-api-*+$mcVersion.jar"
 
 # Fabric API bundle -> nested module jars (compile-time only).
 $fabricApiLibs = Join-Path $projectRoot 'build\fabric-api-libs'
 if (Test-Path $fabricApiLibs) { Remove-Item $fabricApiLibs -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $fabricApiLibs | Out-Null
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($fabricApiJar)
 $extracted = 0
 try {
@@ -163,13 +179,16 @@ $classpath = @($minecraftJar, $litematicaJar, $malilibJar, $loaderJar) + $fabric
 
 $buildDir = Join-Path $projectRoot 'build'
 $classesDir = Join-Path $buildDir 'classes'
-$jarName = 'material_stockpile-2.43.0+mc26.2.jar'
+$metaPath = Join-Path $projectRoot 'src\main\resources\fabric.mod.json'
+$mod = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$jarName = "material_stockpile-$($mod.version)+mc$mcVersion.jar"
 $jarPath = Join-Path $buildDir $jarName
 
 if (Test-Path $classesDir) { Remove-Item $classesDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $classesDir | Out-Null
 
-$sources = Get-ChildItem -Path (Join-Path $projectRoot 'src\main\java') -Recurse -File -Filter '*.java' |
+$roots = @((Join-Path $projectRoot 'src\main\java'), (Join-Path $projectRoot "src\$sourceSet\java"))
+$sources = Get-ChildItem -Path $roots -Recurse -File -Filter '*.java' |
     ForEach-Object { $_.FullName }
 
 Write-Host "JDK        : $JdkHome"
@@ -183,6 +202,15 @@ Write-Host "Compiling $($sources.Count) files..."
 if ($LASTEXITCODE -ne 0) { throw "javac failed, exit=$LASTEXITCODE" }
 
 Copy-Item -Path (Join-Path $projectRoot 'src\main\resources\*') -Destination $classesDir -Recurse -Force
+
+if ($sourceSet -eq 'mc2612') {
+    $mod.depends.minecraft = '~26.1.2-'
+    $mod.suggests.litematica = '>=0.27.14'
+    $mod.suggests.malilib = '>=0.28.12'
+    $mod.suggests.'fabric-rendering-v1' = '>=23.3.1'
+    [IO.File]::WriteAllText((Join-Path $classesDir 'fabric.mod.json'),
+        ($mod | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+}
 
 if (Test-Path $jarPath) { Remove-Item $jarPath -Force }
 & $jarTool '--create' '--file' $jarPath '-C' $classesDir '.'
