@@ -1,19 +1,19 @@
 package cn.materialstockpile.mixin;
 
 import cn.materialstockpile.MaterialStockpile;
+import cn.materialstockpile.client.GuiCompat;
 import cn.materialstockpile.client.MenuLayout;
 import cn.materialstockpile.client.StockpileScreen;
 import fi.dy.masa.litematica.gui.GuiMainMenu;
 import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.gui.button.ButtonBase;
 import fi.dy.masa.malilib.gui.button.ButtonGeneric;
+import fi.dy.masa.malilib.gui.widgets.WidgetBase;
 import fi.dy.masa.malilib.util.StringUtils;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -22,9 +22,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /** 首帧布局时各模组已添加完按钮，此时可以避开已占用的格子。 */
 @Mixin(GuiBase.class)
 public abstract class MixinGuiMainMenuLayout {
-    @Shadow
-    @Final
-    private List<ButtonBase> buttons;
+    // MaLiLib 0.31 起按钮存放在 widgets 中，旧版单独存放在 buttons 中。
+    @Accessor(value = GuiCompat.BUTTON_LIST, remap = false)
+    protected abstract List<? extends WidgetBase> getMaterialStockpileMenuWidgets();
 
     @Unique
     private boolean materialstockpile$layoutDone;
@@ -35,9 +35,9 @@ public abstract class MixinGuiMainMenuLayout {
         this.materialstockpile$layoutDone = false;
     }
 
+    // 只接收 CallbackInfo，兼容 MaLiLib 0.31 移除的鼠标位置和帧时间参数。
     @Inject(method = "extractRenderState", at = @At("HEAD"))
-    private void materialstockpile$ensureButton(GuiGraphicsExtractor graphics, int mouseX, int mouseY,
-                                               float partialTicks, CallbackInfo callbackInfo) {
+    private void materialstockpile$ensureButton(CallbackInfo callbackInfo) {
         if (this.materialstockpile$layoutDone) {
             return;
         }
@@ -55,9 +55,12 @@ public abstract class MixinGuiMainMenuLayout {
     @Unique
     private void materialstockpile$insertButton() {
         GuiBase self = (GuiBase) (Object) this;
-        List<MenuLayout.Slot> occupied = new ArrayList<>(this.buttons.size());
-        for (ButtonBase button : this.buttons) {
-            occupied.add(new MenuLayout.Slot(button.getX(), button.getY(), button.getWidth(), button.getHeight()));
+        List<? extends WidgetBase> widgets = this.getMaterialStockpileMenuWidgets();
+        List<MenuLayout.Slot> occupied = new ArrayList<>(widgets.size());
+        for (WidgetBase widget : widgets) {
+            if (widget instanceof ButtonBase button) {
+                occupied.add(new MenuLayout.Slot(button.getX(), button.getY(), button.getWidth(), button.getHeight()));
+            }
         }
         MenuLayout.Slot slot = MenuLayout.findSlot(occupied, self.getScreenWidth(), self.getScreenHeight());
         if (slot == null) {
@@ -69,7 +72,7 @@ public abstract class MixinGuiMainMenuLayout {
         ButtonGeneric boardButton = new ButtonGeneric(slot.x(), slot.y(), slot.width(), slot.height(), label);
         boardButton.setHoverStrings("material_stockpile.gui.open_board.hover");
 
-        self.addButton(boardButton, (clicked, mouseButton) -> {
+        GuiCompat.addButton(self, boardButton, () -> {
             StockpileScreen screen = new StockpileScreen();
             screen.setParent(self);
             GuiBase.openGui(screen);

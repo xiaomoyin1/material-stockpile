@@ -1,6 +1,7 @@
 package cn.materialstockpile.mixin;
 
 import cn.materialstockpile.MaterialStockpile;
+import cn.materialstockpile.client.GuiCompat;
 import cn.materialstockpile.client.StockpileScreen;
 import fi.dy.masa.litematica.gui.GuiPlacementConfiguration;
 import fi.dy.masa.malilib.gui.GuiBase;
@@ -53,7 +54,7 @@ public abstract class MixinGuiPlacementConfiguration extends GuiBase {
             button.setHoverStrings("material_stockpile.gui.open_board.hover");
 
             GuiPlacementConfiguration self = (GuiPlacementConfiguration) (Object) this;
-            this.addButton(button, (clicked, mouseButton) -> {
+            GuiCompat.addButton(this, button, () -> {
                 String taskId = self.placement == null || self.placement.getHashId() == null
                         ? ""
                         : self.placement.getHashId().toString();

@@ -4,13 +4,12 @@ import cn.materialstockpile.net.Board;
 import cn.materialstockpile.net.ClientOps;
 import cn.materialstockpile.server.TaskData;
 import cn.materialstockpile.util.ItemIds;
-import fi.dy.masa.malilib.gui.GuiTextInputBase;
 import fi.dy.masa.malilib.render.GuiContext;
 import fi.dy.masa.malilib.util.StringUtils;
 import java.util.List;
 
 /** 在 MaLiLib 数字输入对话框内预览两张清单，确认后仅发送任务 ID 和绝对倍数。 */
-public final class MultiplierScreen extends GuiTextInputBase {
+public final class MultiplierScreen extends GuiCompat.Dialog {
     private final String taskId;
     private final int original;
     private Board preview;
@@ -76,8 +75,7 @@ public final class MultiplierScreen extends GuiTextInputBase {
     }
 
     @Override
-    public void drawContents(GuiContext ctx, int mouseX, int mouseY, float partialTicks) {
-        super.drawContents(ctx, mouseX, mouseY, partialTicks);
+    protected void drawPreview(GuiContext ctx) {
         updatePreview(this.textField.getValue());
         int left = this.dialogLeft + 12;
         int y = this.dialogTop + 77;

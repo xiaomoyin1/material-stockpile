@@ -9,10 +9,8 @@ import fi.dy.masa.malilib.render.GuiContext;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -26,7 +24,7 @@ import net.minecraft.world.item.ItemStack;
  * <p>数据全部来自服务端推送（{@link BoardCache}），所以组里每个人看到的数字是同一份。
  * 走 Fabric 的 HudElement 钩子注册，不和别的模组抢 HUD 位置。
  */
-public final class StockpileHud implements HudElement {
+public final class StockpileHud implements GuiCompat.Hud {
     private static final Identifier HUD_ID = Identifier.parse("material_stockpile:hud");
 
     private static final int COLOR_BG = 0xC0101010;
@@ -69,7 +67,7 @@ public final class StockpileHud implements HudElement {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
+    public void drawHud(GuiGraphicsExtractor graphics) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player == null || minecraft.level == null) {
             return;

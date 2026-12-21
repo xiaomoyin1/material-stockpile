@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build "Material Stockpile" for Minecraft 26.2 or 26.1.2 / Fabric.
+    Build "Material Stockpile" for Minecraft 26.1, 26.1.2, 26.2, 26.3 or 26.4 / Fabric.
 
 .DESCRIPTION
     No Gradle, no network: compiles with the local JDK 25 against the jars of the
@@ -95,7 +95,8 @@ function Find-NewestLibrary([string]$groupPath, [string]$artifact) {
 }
 
 function Find-ModJar([string]$pattern) {
-    $file = Get-ChildItem -Path $modsDir -Filter $pattern -File -ErrorAction SilentlyContinue |
+    $file = Get-ChildItem -LiteralPath $modsDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like $pattern } |
         Sort-Object Name -Descending |
         Select-Object -First 1
     if (-not $file) { throw "No $pattern in $modsDir" }
@@ -129,14 +130,19 @@ try {
     $gameZip.Dispose()
 }
 switch ($mcVersion) {
+    '26.1'   { $sourceSet = 'mc2612' }
     '26.1.2' { $sourceSet = 'mc2612' }
     '26.2'   { $sourceSet = 'mc262' }
+    '26.3'   { $sourceSet = 'mc262' }
+    '26.4'   { $sourceSet = 'mc262' }
     default  { throw "Unsupported Minecraft version: $mcVersion" }
 }
 
-$litematicaJar = Find-ModJar "litematica-fabric-$mcVersion-*.jar"
-$malilibJar = Find-ModJar "malilib-fabric-$mcVersion-*.jar"
-$fabricApiJar = Find-ModJar "fabric-api-*+$mcVersion.jar"
+# The 26.1.2-labelled dependencies also declare support for Minecraft 26.1.
+$modVersion = if ($mcVersion -eq '26.1') { '26.1*' } else { $mcVersion }
+$litematicaJar = Find-ModJar "*litematica-fabric-$modVersion-*.jar"
+$malilibJar = Find-ModJar "*malilib-fabric-$modVersion-*.jar"
+$fabricApiJar = Find-ModJar "*fabric-api-*+$modVersion.jar"
 
 # Fabric API bundle -> nested module jars (compile-time only).
 $fabricApiLibs = Join-Path $projectRoot 'build\fabric-api-libs'
@@ -160,7 +166,7 @@ if ($extracted -eq 0) { throw "No nested modules found in $fabricApiJar (unexpec
 $fabricApiClasspath = @(Get-ChildItem $fabricApiLibs -Filter '*.jar' | ForEach-Object { $_.FullName })
 
 $versionJson = Join-Path $versionPath "$VersionDir.json"
-$libraryJars = @(Get-GameLibraries $versionJson $libsDir)
+$libraryJars = @(Get-GameLibraries $versionJson $libsDir | Select-Object -Unique)
 
 $loaderJar = $null
 if ($versionJson -and (Test-Path $versionJson)) {
@@ -175,7 +181,8 @@ if ($versionJson -and (Test-Path $versionJson)) {
 if (-not $loaderJar) { $loaderJar = Find-NewestLibrary 'net\fabricmc\fabric-loader' 'fabric-loader' }
 if (-not $loaderJar) { throw 'fabric-loader jar not found.' }
 
-$classpath = @($minecraftJar, $litematicaJar, $malilibJar, $loaderJar) + $fabricApiClasspath + $libraryJars
+# Flatten duplicate native classifiers before invoking the Windows command line.
+$classpath = @( (@($minecraftJar, $litematicaJar, $malilibJar, $loaderJar) + $fabricApiClasspath + $libraryJars) | Select-Object -Unique )
 
 $buildDir = Join-Path $projectRoot 'build'
 $classesDir = Join-Path $buildDir 'classes'
@@ -187,7 +194,10 @@ $jarPath = Join-Path $buildDir $jarName
 if (Test-Path $classesDir) { Remove-Item $classesDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $classesDir | Out-Null
 
-$roots = @((Join-Path $projectRoot 'src\main\java'), (Join-Path $projectRoot "src\$sourceSet\java"))
+$guiSet = if ($mcVersion -eq '26.4') { 'gui264' } else { 'gui261to263' }
+$roots = @((Join-Path $projectRoot 'src\main\java'),
+    (Join-Path $projectRoot "src\$sourceSet\java"),
+    (Join-Path $projectRoot "src\$guiSet\java"))
 $sources = Get-ChildItem -Path $roots -Recurse -File -Filter '*.java' |
     ForEach-Object { $_.FullName }
 
@@ -203,11 +213,24 @@ if ($LASTEXITCODE -ne 0) { throw "javac failed, exit=$LASTEXITCODE" }
 
 Copy-Item -Path (Join-Path $projectRoot 'src\main\resources\*') -Destination $classesDir -Recurse -Force
 
-if ($sourceSet -eq 'mc2612') {
-    $mod.depends.minecraft = '~26.1.2-'
-    $mod.suggests.litematica = '>=0.27.14'
-    $mod.suggests.malilib = '>=0.28.12'
-    $mod.suggests.'fabric-rendering-v1' = '>=23.3.1'
+# Update the copy in the compiled output, leaving the shared manifest intact.
+if ($mcVersion -ne '26.2') {
+    $mod.depends.minecraft = "~$mcVersion-"
+    if ($sourceSet -eq 'mc2612') {
+        $mod.suggests.litematica = '>=0.27.14'
+        $mod.suggests.malilib = '>=0.28.12'
+        $mod.suggests.'fabric-rendering-v1' = '>=23.3.1'
+    } elseif ($mcVersion -eq '26.3') {
+        $mod.depends.fabricloader = '>=0.19.3'
+        $mod.suggests.litematica = '>=0.29.1'
+        $mod.suggests.malilib = '>=0.30.2'
+        $mod.suggests.'fabric-rendering-v1' = '>=27.3.2'
+    } elseif ($mcVersion -eq '26.4') {
+        $mod.depends.fabricloader = '>=0.20.0'
+        $mod.suggests.litematica = '>=0.30.0'
+        $mod.suggests.malilib = '>=0.31.0'
+        $mod.suggests.'fabric-rendering-v1' = '>=30.0.3'
+    }
     [IO.File]::WriteAllText((Join-Path $classesDir 'fabric.mod.json'),
         ($mod | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
 }

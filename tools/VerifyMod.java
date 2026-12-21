@@ -1787,19 +1787,45 @@ public final class VerifyMod {
             Class<?> guiBase = Class.forName("fi.dy.masa.malilib.gui.GuiBase", false,
                     VerifyMod.class.getClassLoader());
             check("GuiBase 有 initGui()", guiBase.getDeclaredMethod("initGui") != null);
-            check("GuiBase 有 extractRenderState(GuiGraphicsExtractor,int,int,float)",
-                    guiBase.getDeclaredMethod("extractRenderState",
-                            Class.forName("net.minecraft.client.gui.GuiGraphicsExtractor"), int.class, int.class,
-                            float.class) != null);
-            java.lang.reflect.Field buttons = guiBase.getDeclaredField("buttons");
-            check("GuiBase.buttons 仍是 private final List",
-                    java.lang.reflect.Modifier.isPrivate(buttons.getModifiers())
-                            && java.lang.reflect.Modifier.isFinal(buttons.getModifiers())
-                            && java.util.List.class.isAssignableFrom(buttons.getType()));
+            boolean modern = "26.4".equals(SharedConstants.getCurrentVersion().id());
+            Class<?> graphics = Class.forName("net.minecraft.client.gui.GuiGraphicsExtractor");
+            Class<?>[] renderArgs = modern ? new Class<?>[]{graphics}
+                    : new Class<?>[]{graphics, int.class, int.class, float.class};
+            check("GuiBase 的菜单渲染方法与当前版本匹配",
+                    guiBase.getDeclaredMethod("extractRenderState", renderArgs) != null);
+            Class<?>[] hudArgs = modern ? new Class<?>[]{graphics}
+                    : new Class<?>[]{graphics, net.minecraft.client.DeltaTracker.class};
+            check("HUD 实现了当前 Fabric 版本的绘制回调",
+                    !java.lang.reflect.Modifier.isAbstract(cn.materialstockpile.client.StockpileHud.class
+                            .getMethod("extractRenderState", hudArgs).getModifiers()));
+            Class<?> action = Class.forName("fi.dy.masa.malilib.gui.button."
+                    + (modern ? "IButtonActionHandler" : "IButtonActionListener"), false,
+                    VerifyMod.class.getClassLoader());
+            Class<?> context = fi.dy.masa.malilib.render.GuiContext.class;
+            Class<?>[] drawArgs = modern ? new Class<?>[]{context}
+                    : new Class<?>[]{context, int.class, int.class, float.class};
+            for (Class<?> screen : List.of(cn.materialstockpile.client.StockpileScreen.class,
+                    cn.materialstockpile.client.StockpileFileBrowserScreen.class,
+                    cn.materialstockpile.client.MultiplierScreen.class)) {
+                check(screen.getSimpleName() + " 使用对应版本的绘制方法",
+                        screen.getSuperclass().getDeclaredMethod("drawContents", drawArgs) != null);
+            }
+            String field = modern ? "widgets" : "buttons";
+            java.lang.reflect.Field buttons = guiBase.getDeclaredField(field);
+            check("GuiBase." + field + " 包含菜单按钮",
+                    java.lang.reflect.Modifier.isFinal(buttons.getModifiers())
+                            && java.util.List.class.isAssignableFrom(buttons.getType())
+                            && buttons.getGenericType().getTypeName().contains(modern ? "WidgetBase" : "ButtonBase"));
+            check("主菜单访问器指向正确的按钮列表", field.equals(cn.materialstockpile.client.GuiCompat.BUTTON_LIST));
+            check("按钮动作回调的返回值与当前 MaLiLib 匹配",
+                    java.util.Arrays.stream(action.getDeclaredMethods()).anyMatch(method ->
+                            java.lang.reflect.Modifier.isAbstract(method.getModifiers())
+                            && method.getParameterCount() == 2
+                            && method.getReturnType() == (modern ? boolean.class : void.class)));
             check("GuiBase 提供 addButton",
                     guiBase.getMethod("addButton",
                             fi.dy.masa.malilib.gui.button.ButtonBase.class,
-                            fi.dy.masa.malilib.gui.button.IButtonActionListener.class) != null);
+                            action) != null);
             check("GuiBase 提供 getScreenWidth", guiBase.getMethod("getScreenWidth") != null);
 
             check("GuiBase 提供 getScreenHeight", guiBase.getMethod("getScreenHeight") != null);

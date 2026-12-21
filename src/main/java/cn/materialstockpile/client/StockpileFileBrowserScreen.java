@@ -2,7 +2,6 @@ package cn.materialstockpile.client;
 
 import cn.materialstockpile.MaterialStockpile;
 import fi.dy.masa.litematica.data.DataManager;
-import fi.dy.masa.litematica.gui.GuiSchematicBrowserBase;
 import fi.dy.masa.litematica.gui.widgets.WidgetSchematicBrowser;
 import fi.dy.masa.litematica.util.FileType;
 import fi.dy.masa.malilib.gui.GuiBase;
@@ -21,7 +20,7 @@ import net.minecraft.client.gui.Font;
  * 所以目录结构、搜索、双击进目录这些行为都和玩家熟悉的那个界面一致。
  * 选中的文件用 {@code LitematicaSchematic.createFromFile} 读进内存算材料，算完就丢。
  */
-public final class StockpileFileBrowserScreen extends GuiSchematicBrowserBase {
+public final class StockpileFileBrowserScreen extends GuiCompat.Browser {
     private static final int COLOR_TEXT = 0xFFFFFFFF;
     private static final int COLOR_MUTED = 0xFF9C9C9C;
     private static final int COLOR_BAD = 0xFFFF7070;
@@ -52,13 +51,13 @@ public final class StockpileFileBrowserScreen extends GuiSchematicBrowserBase {
         int y = this.getScreenHeight() - 26;
         String createLabel = StringUtils.translate("material_stockpile.gui.file_browser.create");
         int width = this.getStringWidth(createLabel) + 20;
-        this.addButton(new ButtonGeneric(12, y, width, 20, createLabel),
-                (button, mouseButton) -> this.createTaskFromSelection());
+        GuiCompat.addButton(this, new ButtonGeneric(12, y, width, 20, createLabel),
+                () -> this.createTaskFromSelection());
 
         String backLabel = StringUtils.translate("material_stockpile.gui.file_browser.back");
         int backWidth = this.getStringWidth(backLabel) + 20;
-        this.addButton(new ButtonGeneric(this.getScreenWidth() - backWidth - 10, y, backWidth, 20, backLabel),
-                (button, mouseButton) -> this.closeGui(false));
+        GuiCompat.addButton(this, new ButtonGeneric(this.getScreenWidth() - backWidth - 10, y, backWidth, 20, backLabel),
+                () -> this.closeGui(false));
     }
 
     /**
@@ -106,8 +105,7 @@ public final class StockpileFileBrowserScreen extends GuiSchematicBrowserBase {
     }
 
     @Override
-    public void drawContents(GuiContext ctx, int mouseX, int mouseY, float partialTicks) {
-        super.drawContents(ctx, mouseX, mouseY, partialTicks);
+    protected void drawStatus(GuiContext ctx) {
         if (this.status.isEmpty()) {
             return;
         }

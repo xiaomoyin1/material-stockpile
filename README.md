@@ -14,10 +14,15 @@
 
 | Minecraft | 备货板 JAR | Fabric Loader | Fabric API | Litematica | MaLiLib | 校验记录 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 26.1.2 | [2.43.1 + mc26.1.2](release/material_stockpile-2.43.1+mc26.1.2.jar) | 0.19.2 | 0.155.3+26.1.2 | 0.27.14 | 0.28.12 | [26.1.2](verification-26.1.2.txt) |
-| 26.2 | [2.43.1 + mc26.2](release/material_stockpile-2.43.1+mc26.2.jar) | 0.20.1 | 0.161.2+26.2 | 0.28.4 | 0.29.3 | [26.2](verification.txt) |
+| 26.1 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.1.jar) | 0.19.2 | 0.155.3+26.1.2 | 0.27.14 | 0.28.12 | [校验记录](verification-26.1.txt) |
+| 26.1.2 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.1.2.jar) | 0.19.2 | 0.155.3+26.1.2 | 0.27.14 | 0.28.12 | [校验记录](verification-26.1.2.txt) |
+| 26.2 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.2.jar) | 0.20.1 | 0.161.2+26.2 | 0.28.4 | 0.29.3 | [校验记录](verification.txt) |
+| 26.3 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.3.jar) | 0.20.1 | 0.167.0+26.3 | 0.29.1 | 0.30.2 | [校验记录](verification-26.3.txt) |
+| 26.4 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.4.jar) | 0.20.1 | 0.169.4+26.4 | 0.30.0 | 0.31.0 | [校验记录](verification-26.4.txt) |
 
-多人游戏需要服务器安装本模组来清点箱子、保存任务和校验认领。测试在离线 JVM 中完成，尚未在游戏中检查按钮或进行多人联机测试。26.1.2 未核对可选的 QuickCraft 接口，26.2 跳过了需要 Fabric 运行环境的 MaLiLib 配置对象检查。
+按游戏版本选择一份 JAR，移出旧版后再安装。26.1 使用 26.1 原版游戏包编译。该行前置模组的文件名标有 26.1.2，已经在 26.1 的 Fabric 加载环境中验证。
+
+多人游戏需要服务器安装本模组来清点箱子、保存任务和校验认领。新增的 26.1、26.3、26.4 各通过 480 项离线检查及 9 项 Fabric 加载检查，涵盖菜单注入、倍数窗口、文件浏览和 HUD 类加载。三个环境都没有安装可选的 QuickCraft，跳过了其外部接口核对。尚未在游戏窗口中检查按钮位置或进行多人联机测试。26.1.2 与 26.2 的下载和校验记录保留上次发布的版本。
 
 ## 使用备货倍数
 
@@ -341,7 +346,7 @@ MaLiLib 的 `GuiConfigsBase`，所以外观、hover 说明、每项右边的重�
 
 ## 自己构建 / 校验
 
-构建使用 JDK 25 及整合包内的 JAR。默认构建 26.2。要构建 26.1.2，可将构建命令换为 `powershell -ExecutionPolicy Bypass -File build.ps1 -VersionDir "26.1.2-Fabric 0.19.2"`，版本目录名按本机安装情况填写。可通过 `-ModLibDir` 指定单独存放 Fabric API、Litematica 和 MaLiLib 的目录，保留模组原始文件名。脚本读取游戏 JAR 内的版本信息来选择 HUD 接口、包名和依赖。每次构建后运行校验，校验使用最近一次构建的版本。
+构建使用 JDK 25 及整合包内的 JAR。默认构建 26.2。要构建 26.4，可将构建命令换为 `powershell -ExecutionPolicy Bypass -File build.ps1 -VersionDir "26.4-Fabric 0.20.1"`，版本目录名按本机安装情况填写。可通过 `-ModLibDir` 指定单独存放 Fabric API、Litematica 和 MaLiLib 的目录，保留模组原始文件名。脚本读取游戏 JAR 内的版本信息来选择 HUD 接口、包名和依赖。每次构建后运行校验，校验使用最近一次构建的版本。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
@@ -350,6 +355,7 @@ powershell -ExecutionPolicy Bypass -File verify.ps1
 
 - `build.ps1` 会自动把 `fabric-api` bundle 里的内嵌模块解到 `build\fabric-api-libs` 再参与编译。
   默认游戏目录读 `tools\gamedir.txt`（UTF-8），也可 `-GameDir` / `-VersionDir` 指定。
+- 需要额外检查菜单注入时，在校验命令末尾加上 `-FabricApiJar "D:\MC\mods\fabric-api-0.169.4+26.4.jar"`，将路径换成本次编译使用的 Fabric API。校验会在 build 下创建独立的临时实例，载入已打包的模组、Litematica、MaLiLib 和 Fabric API，检查菜单及界面类。它不会打开游戏窗口或连接服务器。
 - `verify.ps1` 离线启动 Minecraft 注册表，检查倍数修改、旧档迁移、混合库存、两端报文以及以下项目：
   元数据、板子 JSON（含认领明细）、**多任务目录 / 玩家选择 / 老存档迁移**、
   **认领规则**（超额拒绝、可撤销、可调低）、容器清点（潜影盒、收纳袋、嵌套深度、过滤）、
@@ -405,8 +411,10 @@ material_stockpile/
 ├─ tools/
 │  ├─ VerifyMod.java             # 离线校验入口
 │  └─ gamedir.txt                # 默认游戏目录（UTF-8）
-├─ src/mc2612/                   # Minecraft 26.1.2 的 HUD 隐藏判断
-├─ src/mc262/                    # Minecraft 26.2 的 HUD 隐藏判断
+├─ src/mc2612/                   # Minecraft 26.1 与 26.1.2 的 HUD 隐藏判断
+├─ src/mc262/                    # Minecraft 26.2 至 26.4 的 HUD 隐藏判断
+├─ src/gui261to263/              # 26.1 至 26.3 菜单、按钮和绘制接口
+├─ src/gui264/                   # 26.4 控件列表和绘制回调
 └─ src/main/
    ├─ java/cn/materialstockpile/
    │  ├─ MaterialStockpile.java            # 主入口（双端）

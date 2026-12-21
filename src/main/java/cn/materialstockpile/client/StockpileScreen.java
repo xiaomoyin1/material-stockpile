@@ -29,7 +29,7 @@ import net.minecraft.world.item.ItemStack;
  *
  * <p>从 Litematica 的投影配置菜单点「备货板」进来时，会自动切到那份投影对应的任务。
  */
-public final class StockpileScreen extends GuiBase {
+public final class StockpileScreen extends GuiCompat.Panel {
     /** 任务行有两行字（名字 + 文件名），所以高一点。 */
     private static final int TASK_ROW_HEIGHT = 22;
     private static final int ITEM_ROW_HEIGHT = 16;
@@ -119,68 +119,68 @@ public final class StockpileScreen extends GuiBase {
         int sixth = (width - gap * 5) / 6;
         int y = 26;
 
-        this.addButton(new ButtonGeneric(left, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.from_projection")),
-                (button, mouseButton) -> this.applyTask());
+                () -> this.applyTask());
 
         // 没加载的投影也能建任务：直接从磁盘上的 .litematic 算材料
-        this.addButton(new ButtonGeneric(left + quarter + gap, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + quarter + gap, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.from_file")),
-                (button, mouseButton) -> this.openFileBrowser());
+                () -> this.openFileBrowser());
 
-        this.addButton(new ButtonGeneric(left + (quarter + gap) * 2, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 2, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.refresh")),
-                (button, mouseButton) -> this.applyRefresh());
+                () -> this.applyRefresh());
 
-        this.addButton(new ButtonGeneric(left + (quarter + gap) * 3, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 3, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.multiplier")),
-                (button, mouseButton) -> this.openMultiplier());
+                () -> this.openMultiplier());
 
         // HUD 开关 / HUD 位置 / 只看认领 / 选区设为仓库 都已经挪进配置面板，这里不再重复摆按钮
         y += 24;
-        this.addButton(new ButtonGeneric(left, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.delete_task")),
-                (button, mouseButton) -> this.applyDelete());
+                () -> this.applyDelete());
 
         // 容器材料：切换右侧面板显示「容器填充物」（同一页切换，不另开窗口）
         this.containerButton = new ButtonGeneric(left + quarter + gap, y, quarter, 20,
                 this.containerButtonLabel());
-        this.addButton(this.containerButton, (button, mouseButton) -> this.toggleContainerView());
+        GuiCompat.addButton(this, this.containerButton, () -> this.toggleContainerView());
 
         // 忽略所选：不计入需求，也不显示在 HUD（和投影材料列表的「忽略」一个意思）
-        this.addButton(new ButtonGeneric(left + (quarter + gap) * 2, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 2, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.ignore_selected")),
-                (button, mouseButton) -> this.toggleIgnoreSelected());
+                () -> this.toggleIgnoreSelected());
 
         // 和 Litematica 同款的 MaLiLib 配置面板（含改键）
-        this.addButton(new ButtonGeneric(left + (quarter + gap) * 3, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 3, y, quarter, 20,
                         StringUtils.translate("material_stockpile.gui.configs")),
-                (button, mouseButton) -> this.openConfigGui());
+                () -> this.openConfigGui());
 
         y += 24;
-        this.addButton(new ButtonGeneric(left, y, sixth, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.claim_100")),
-                (button, mouseButton) -> this.claim(100));
+                () -> this.claim(100));
 
-        this.addButton(new ButtonGeneric(left + (sixth + gap), y, sixth, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap), y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.claim_1000")),
-                (button, mouseButton) -> this.claim(1000));
+                () -> this.claim(1000));
 
-        this.addButton(new ButtonGeneric(left + (sixth + gap) * 2, y, sixth, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap) * 2, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.claim_all")),
-                (button, mouseButton) -> this.claimRest());
+                () -> this.claimRest());
 
         // 一键认领：不用先选，把所有还缺的材料都认到自己上限
-        this.addButton(new ButtonGeneric(left + (sixth + gap) * 3, y, sixth, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap) * 3, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.claim_everything")),
-                (button, mouseButton) -> this.claimEverything());
+                () -> this.claimEverything());
 
-        this.addButton(new ButtonGeneric(left + (sixth + gap) * 4, y, sixth, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap) * 4, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.claim_release")),
-                (button, mouseButton) -> this.releaseClaim());
+                () -> this.releaseClaim());
 
         this.selectAllButton = new ButtonGeneric(left + (sixth + gap) * 5, y, sixth, 20, selectAllLabel());
-        this.addButton(this.selectAllButton, (button, mouseButton) -> this.toggleSelectAll());
+        GuiCompat.addButton(this, this.selectAllButton, () -> this.toggleSelectAll());
     }
 
 
@@ -555,7 +555,7 @@ public final class StockpileScreen extends GuiBase {
     // ------------------------------------------------------------------
 
     @Override
-    protected void drawContents(GuiContext ctx, int mouseX, int mouseY, float partialTicks) {
+    protected void drawPanel(GuiContext ctx, int mouseX, int mouseY) {
         Font font = this.mc.font;
         Board board = BoardCache.board();
         TaskList tasks = BoardCache.tasks();
