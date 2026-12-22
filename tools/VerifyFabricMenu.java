@@ -17,6 +17,8 @@ public final class VerifyFabricMenu {
 
     public static void main(String[] args) throws Throwable {
         ClassLoader loader = new Knot(EnvType.CLIENT).init(new String[]{"--gameDir", "."});
+        Class<?> level = Class.forName("net.minecraft.world.level.Level", false, loader);
+        verifyHandler(level, "materialstockpile$inventoryChanged");
         Class<?> guiBase = Class.forName("fi.dy.masa.malilib.gui.GuiBase", false, loader);
         Class<?> menu = Class.forName("fi.dy.masa.litematica.gui.GuiMainMenu", false, loader);
         Class<?> placement = Class.forName("fi.dy.masa.litematica.gui.GuiPlacementConfiguration", false, loader);

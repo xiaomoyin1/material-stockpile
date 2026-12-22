@@ -17,8 +17,6 @@ import java.util.Map;
  * 玩家各自选一份来跟进和认领。
  */
 public final class TaskData {
-    /** 一条任务最多多少种材料。512 × 约 60 字符 ≈ 30 KB，接近报文上限。 */
-    public static final int MAX_ITEMS = 512;
     /** 单项需求上限。 */
     public static final int MAX_NEED = 100_000_000;
     /** 认领上限也受需求约束，这里只是兜底。 */
@@ -52,7 +50,7 @@ public final class TaskData {
 
     // ---- 运行期 ----
     public final transient Map<String, Integer> stored = new HashMap<>();
-    public final transient TaskScan scan = new TaskScan();
+    public final transient WarehouseIndex scan = new WarehouseIndex();
     public transient long lastScanMillis;
     public transient boolean dirty;
 
@@ -106,7 +104,6 @@ public final class TaskData {
                                    int previous, int factor) {
         if (factor < 1 || factor > MAX_NEED) return "备货倍数必须是 1 到 " + MAX_NEED + " 的整数。";
         if (blocks.isEmpty()) return "任务里没有建筑材料。";
-        if (blocks.size() > MAX_ITEMS || fill.size() > MAX_ITEMS) return "每张材料表最多支持 " + MAX_ITEMS + " 种物品。";
         for (String list : List.of(LIST_BLOCK, LIST_FILL)) {
             Map<String, Integer> entries = isFillList(list) ? fill : blocks;
             for (var entry : entries.entrySet()) {
@@ -538,7 +535,7 @@ public final class TaskData {
         if (root.has("required") && root.get("required").isJsonObject()) {
             for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject("required").entrySet()) {
                 int need = entry.getValue().getAsInt();
-                if (need > 0 && task.required.size() < MAX_ITEMS) {
+                if (need > 0) {
                     task.required.put(entry.getKey(), Math.min(need, MAX_NEED));
                 }
             }
@@ -565,7 +562,7 @@ public final class TaskData {
         if (root.has("fillRequired") && root.get("fillRequired").isJsonObject()) {
             for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject("fillRequired").entrySet()) {
                 int need = entry.getValue().getAsInt();
-                if (need > 0 && task.fillRequired.size() < MAX_ITEMS) {
+                if (need > 0) {
                     task.fillRequired.put(entry.getKey(), Math.min(need, MAX_NEED));
                 }
             }
@@ -639,33 +636,6 @@ public final class TaskData {
             return root.has(key) ? root.get(key).getAsString() : fallback;
         } catch (Throwable t) {
             return fallback;
-        }
-    }
-
-    /** 每个任务独立的扫描进度（多任务时可以各扫各的）。 */
-    public static final class TaskScan {
-        public int cursor;
-        public long volume;
-        public int minX;
-        public int minY;
-        public int minZ;
-        public int sizeX;
-        public int sizeZ;
-        public String signature = "";
-        public int cooldown;
-        /** 扫到没加载的区块，先停在原地等它加载，别把已有结果当成 0。 */
-        public boolean waitingForChunk;
-        public final java.util.Set<String> filter = new java.util.HashSet<>();
-        public final Map<String, Integer> accumulator = new HashMap<>();
-
-        public void reset() {
-            this.cursor = 0;
-            this.volume = 0;
-            this.signature = "";
-            this.cooldown = 0;
-            this.waitingForChunk = false;
-            this.filter.clear();
-            this.accumulator.clear();
         }
     }
 }

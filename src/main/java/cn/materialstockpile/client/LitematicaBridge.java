@@ -1,7 +1,7 @@
 package cn.materialstockpile.client;
 
 import cn.materialstockpile.net.ClientOps;
-import cn.materialstockpile.net.Payloads;
+import cn.materialstockpile.net.MessageParts;
 import fi.dy.masa.litematica.data.DataManager;
 import fi.dy.masa.litematica.materials.MaterialListBase;
 import fi.dy.masa.litematica.materials.MaterialListEntry;
@@ -139,7 +139,7 @@ public final class LitematicaBridge {
 
             // 原理图对象只为算材料而来，算完就让它被回收，不挂进 Litematica 的列表
             return Outcome.ok(ClientOps.task(taskId, name, fileName, needs, fillNeeds,
-                    fillSamples, taskBudget()), taskId);
+                    fillSamples, MessageParts.REQUEST_BYTES), taskId);
         } catch (Throwable t) {
             return Outcome.error("从文件取材料时出错：" + t);
         }
@@ -334,7 +334,7 @@ public final class LitematicaBridge {
                     : "当前投影";
         }
         return Outcome.ok(ClientOps.task(taskId, name, schematicFileName(placement), needs,
-                fillNeeds, fillSamples, taskBudget(), multiplier), taskId);
+                fillNeeds, fillSamples, MessageParts.REQUEST_BYTES, multiplier), taskId);
     }
 
     /** 投影放置对应的原理图文件名；内存里建的投影没有文件，返回空串。 */
@@ -387,11 +387,6 @@ public final class LitematicaBridge {
      * 把 Litematica 当前选区（框选的一片箱子）做成某份任务的仓库区域报文。
      * 选区有多个子区域时取它们的并集。
      */
-    /** 给网络层预留少量余量。 */
-    private static int taskBudget() {
-        return Payloads.MAX_JSON - 512;
-    }
-
     public static Outcome buildRegion(String taskId) {
         if (!available()) {
             return Outcome.error("没装 Litematica / MaLiLib，没法读选区。");

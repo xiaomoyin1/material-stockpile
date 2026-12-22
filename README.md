@@ -6,7 +6,14 @@
 支持**多份任务**（一份投影一份，和共享原理图一样）：大家各自选一份跟进，
 还能**认领**具体的材料——谁负责收什么，板上写得清清楚楚。
 
-## 2.43.1 下载与安装
+## 2.43.2 下载与安装
+
+[前往 GitHub Releases 下载](https://github.com/xiaomoyin1/material-stockpile/releases/tag/v2.43.2)。多人游戏请同时更新客户端和服务端。保留原存档，移出旧 JAR。旧版未成功导入的投影请重新导入。
+
+- 建筑材料、容器填充物两张表均取消固定种类上限。大清单按 UTF-8 字节拆包，收齐后再更新任务。分包传输中断时原任务保持不变。为限制未完成传输的内存占用，单次任务提交最多 8 MiB，回传看板最多 32 MiB。
+- 服务端按区块枚举方块实体，缓存容器坐标和已统计的物品。库存变更、放置和拆除会优先处理，同一批次的重复通知合并。每轮清点完成 200 个游戏刻后开始完整复核，20 TPS 时约 10 秒。区块卸载时保留上次统计，重新加载后再完整清点。
+- 双箱按两个实际方块各自的 27 格清点。需要统计整只双箱时请框住两半。箱子和其他容器的内容无需由玩家逐个打开。
+
 
 在 Litematica 主菜单里，**备货板** 位于**第三列第三行**，与「加载原理图」同一行，在「打开原理图文件夹」右边。其他模组的按钮保留原位。若这个格子被占用，备货板会向下找空位。也可随时按 **M + Z** 打开。
 
@@ -14,15 +21,17 @@
 
 | Minecraft | 备货板 JAR | Fabric Loader | Fabric API | Litematica | MaLiLib | 校验记录 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 26.1 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.1.jar) | 0.19.2 | 0.155.3+26.1.2 | 0.27.14 | 0.28.12 | [校验记录](verification-26.1.txt) |
-| 26.1.2 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.1.2.jar) | 0.19.2 | 0.155.3+26.1.2 | 0.27.14 | 0.28.12 | [校验记录](verification-26.1.2.txt) |
-| 26.2 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.2.jar) | 0.20.1 | 0.161.2+26.2 | 0.28.4 | 0.29.3 | [校验记录](verification.txt) |
-| 26.3 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.3.jar) | 0.20.1 | 0.167.0+26.3 | 0.29.1 | 0.30.2 | [校验记录](verification-26.3.txt) |
-| 26.4 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.1%2Bmc26.4.jar) | 0.20.1 | 0.169.4+26.4 | 0.30.0 | 0.31.0 | [校验记录](verification-26.4.txt) |
+| 26.1 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.2%2Bmc26.1.jar) | 0.19.2 | 0.155.3+26.1.2 | 0.27.14 | 0.28.12 | [校验记录](verification-26.1.txt) |
+| 26.1.2 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.2%2Bmc26.1.2.jar) | 0.19.2 | 0.155.3+26.1.2 | 0.27.14 | 0.28.12 | [校验记录](verification-26.1.2.txt) |
+| 26.2 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.2%2Bmc26.2.jar) | 0.20.1 | 0.161.2+26.2 | 0.28.4 | 0.29.3 | [校验记录](verification.txt) |
+| 26.3 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.2%2Bmc26.3.jar) | 0.20.1 | 0.167.0+26.3 | 0.29.1 | 0.30.2 | [校验记录](verification-26.3.txt) |
+| 26.4 | [下载 JAR](https://raw.githubusercontent.com/xiaomoyin1/material-stockpile/main/release/material_stockpile-2.43.2%2Bmc26.4.jar) | 0.20.1 | 0.169.4+26.4 | 0.30.0 | 0.31.0 | [校验记录](verification-26.4.txt) |
 
 按游戏版本选择一份 JAR，移出旧版后再安装。26.1 使用 26.1 原版游戏包编译。该行前置模组的文件名标有 26.1.2，已经在 26.1 的 Fabric 加载环境中验证。
 
-多人游戏需要服务器安装本模组来清点箱子、保存任务和校验认领。新增的 26.1、26.3、26.4 各通过 480 项离线检查及 9 项 Fabric 加载检查，涵盖菜单注入、倍数窗口、文件浏览和 HUD 类加载。三个环境都没有安装可选的 QuickCraft，跳过了其外部接口核对。尚未在游戏窗口中检查按钮位置或进行多人联机测试。26.1.2 与 26.2 的下载和校验记录保留上次发布的版本。
+本次用打包好的五个版本运行离线检查，并用 Fabric Loader 加载对应版本的模组。26.2 的 MaLiLib 配置对象需要完整游戏环境，其他四个版本未安装可选的 QuickCraft，各跳过一项。未在真实服务器进行多人压力测试。
+
+**模拟仓库结果**  在区块边界对齐的 100 × 100 × 100 选区中放置 100 个测试容器，第一次枚举 49 个区块、读取 100 个容器。复核间隔内无变化时读取 0 个容器，同一箱子的 30 次重复通知合并为 1 次读取。该测试统计访问次数，实际耗时随服务器负载和库存复杂度变化。
 
 ## 使用备货倍数
 
@@ -34,7 +43,7 @@
 - 2.42 的存档只记录材料总数，升级时按原清单为 1 份。若旧投影建任务时已经放大过，想改用单张原理图为基准，可在原入口重新提交原始投影，再调整份数。
 - 只放大材料需求。仓库、背包、认领都按实数计算。单项上限为 100,000,000。如果要降低到现有认领量以下，请先取消超额认领。
 - 相同物品键先分配给建筑材料，其余计入容器填充物。HUD 和任务目录的总进度包含两张表，任务详情分别显示。勾选背包统计时，个人详情和 HUD 会额外计算本机玩家的随身物品。
-- 只调整倍数时不重扫仓库。扫描复用区块加载检查，跳过没有方块实体的方块。多人查看同一任务时，每次广播只序列化一份详情。HUD 和备货板复用排序结果。
+- 只调整倍数时不重扫仓库。扫描只访问区块中的方块实体。多人查看同一任务时，每次广播只序列化一份详情。HUD 和备货板复用排序结果。
 
 ## 为什么必须两端都装
 
@@ -314,7 +323,7 @@ MaLiLib 的 `GuiConfigsBase`，所以外观、hover 说明、每项右边的重�
 | 认领怎么算 | 每人每项一个数字，总和不能超过该项需求；认领不改变「已存」，只是分工约定 |
 | 物品怎么匹配 | 只看物品 id（`minecraft:stone`），不看 NBT / 附魔 / 药水这些组件 |
 | 区域大小上限 | 每份任务 4,000,000 格（例如 200×100×200）；只框箱子通常远远用不到 |
-| 任务材料种数上限 | 每张表 512 种，过大时提示拆分，避免提交不完整的清单 |
+| 任务材料种数 | 两张表都不设固定行数，分包收齐后提交 |
 | 任务数量 | 不限，但每份任务都要单独框仓库、单独清点 |
 | 区块必须加载 | 扫到未加载区块时暂停，重新加载后继续 |
 | 存档位置 | `世界目录/material_stockpile.json`，跟着存档走，回档/换机都不丢 |
@@ -360,9 +369,9 @@ powershell -ExecutionPolicy Bypass -File verify.ps1
   元数据、板子 JSON（含认领明细）、**多任务目录 / 玩家选择 / 老存档迁移**、
   **认领规则**（超额拒绝、可撤销、可调低）、容器清点（潜影盒、收纳袋、嵌套深度、过滤）、
   材料条目→需求表、**多任务扫描状态机**（共享预算、冷却重启、变更才发布、区域隔离、超大区域拒绝）、
-  HUD 四角坐标、**主菜单位置**（第三列第三行、按钮宽度变化、控件冲突、窄窗口）、**文件任务 id**（路径归一化 / 小写 / 超长摘要 / 稳定）、**认领文字**（玩家名拼接 / 「等N人」收尾 / 千分位）、**HUD 排序**（自己认领的排最前、其余保持原序）、**文件名处理**（路径取段 / 中间省略 / 大小写比较）、**潜影盒换算**（27 格 × 堆叠上限 / 向上取整 / 不满一盒退回个数 / 超大数量不溢出 / HUD 紧凑写法）、**批量认领计算**（新增额度 = 缺口减去已有认领 / 只提交有变化的项 / 单次上限 64）、**界面排序**（收齐的排最后 / 未收齐按需求）、**滚动条拖动**（比例换算 / 两端夹取）、**忽略材料**（不计需求/缺口 / 存档往返 / 报文）、**框选行区间**（拖拽区域转行号 / 滚动偏移 / 越界夹取）、**区块未加载时保留统计**（暂停扫描 / 不清零 / 快照标记）、**双箱子只算一次**（左右半边去重）、**配置面板**（语言键覆盖 / 继承 MaLiLib 配置基类）、**客户端配置默认值**（两个热键、HUD 锚点、盒数模式）、**QuickCraft 联动**（缺口换算 + 注入点 + 用真实 jar 核对它的接口）、
+  HUD 四角坐标、**主菜单位置**（第三列第三行、按钮宽度变化、控件冲突、窄窗口）、**文件任务 id**（路径归一化 / 小写 / 超长摘要 / 稳定）、**认领文字**（玩家名拼接 / 「等N人」收尾 / 千分位）、**HUD 排序**（自己认领的排最前、其余保持原序）、**文件名处理**（路径取段 / 中间省略 / 大小写比较）、**潜影盒换算**（27 格 × 堆叠上限 / 向上取整 / 不满一盒退回个数 / 超大数量不溢出 / HUD 紧凑写法）、**批量认领计算**（新增额度 = 缺口减去已有认领 / 只提交有变化的项 / 单次上限 64）、**界面排序**（收齐的排最后 / 未收齐按需求）、**滚动条拖动**（比例换算 / 两端夹取）、**忽略材料**（不计需求/缺口 / 存档往返 / 报文）、**框选行区间**（拖拽区域转行号 / 滚动偏移 / 越界夹取）、**区块未加载时保留统计**（暂停扫描 / 不清零 / 快照标记）、**双箱子清点**（两个方块独立计数，跨区块及漏斗转移）、**配置面板**（语言键覆盖 / 继承 MaLiLib 配置基类）、**客户端配置默认值**（两个热键、HUD 锚点、盒数模式）、**QuickCraft 联动**（缺口换算 + 注入点 + 用真实 jar 核对它的接口）、
   **Mixin 注入点**（读字节码核对 `@Mixin` 目标 / `@Inject` 方法 / 注入点 / 配置与插件）、
-  报文编解码与裁剪。
+  分包编解码、重组、超时及乱序保护。
 - 有一条**只能进游戏验**：从 `.litematic` 读文件算材料（`createFromFile` + 材料列表）——
   Litematica 的文件读写会初始化 MaLiLib 的配置系统，离线 JVM 里没有 FabricLoader 环境会直接抛错。
   我们在离线侧验的是它依赖的纯逻辑（任务 id、材料条目转换），文件读取本身请进游戏点一次确认。
@@ -418,14 +427,17 @@ material_stockpile/
 └─ src/main/
    ├─ java/cn/materialstockpile/
    │  ├─ MaterialStockpile.java            # 主入口（双端）
-   │  ├─ net/Payloads.java                 # 两个报文的码器（JSON 通道）
+   │  ├─ net/Payloads.java                 # 普通消息与大清单分包通道
+   │  ├─ net/MessageParts.java             # UTF-8 拆包与按序重组
    │  ├─ net/Board.java                    # 单任务详情 + 认领明细 + JSON
    │  ├─ net/TaskList.java                 # 任务目录（概要）
    │  ├─ net/ClientOps.java                # 上行请求构造
    │  ├─ server/StockpileServer.java       # 收报文/广播/落盘
    │  ├─ server/StockpileState.java        # 多任务 + 玩家选择 + 存档 + 迁移
    │  ├─ server/TaskData.java              # 单任务：材料/仓库/认领/清点结果
-   │  ├─ server/StockpileScanner.java      # 多任务共享预算的增量扫描
+   │  ├─ server/StockpileScanner.java      # 区块访问和任务调度
+   │  ├─ server/WarehouseIndex.java        # 容器库存缓存、增量更新与复核
+   │  ├─ storagehook/MixinLevelInventory.java # 库存变化通知
    │  ├─ server/ContainerCounter.java      # 容器/潜影盒/收纳袋清点
    │  ├─ server/ServerConfig.java          # 服务端权限配置
    │  ├─ client/MaterialStockpileClient.java

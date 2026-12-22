@@ -58,7 +58,7 @@ public final class ClientOps {
      * @param fileName 来源投影文件名（可以空，界面上会隐藏）
      */
     public static String task(String id, String name, String fileName, Map<String, Integer> needs) {
-        return task(id, name, fileName, needs, Payloads.MAX_JSON - 512);
+        return task(id, name, fileName, needs, MessageParts.REQUEST_BYTES);
     }
 
     /**
@@ -120,11 +120,12 @@ public final class ClientOps {
         }
         root.add("fillSamples", sampleJson);
         String json = root.toString();
-        if (Payloads.fitsRequest(json, budget)) return json;
+        int limit = Math.min(MessageParts.REQUEST_BYTES, budget);
+        if (json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= limit) return json;
         root.remove("fillSamples");
         json = root.toString();
-        if (Payloads.fitsRequest(json, budget)) return json;
-        throw new IllegalArgumentException("投影材料清单过大，请分成几个投影建任务。");
+        if (json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= limit) return json;
+        throw new IllegalArgumentException("投影传输数据超过 " + limit + " 字节，原任务未修改。");
     }
 
     private static JsonArray packNeeds(Map<String, Integer> input) {
@@ -132,9 +133,6 @@ public final class ClientOps {
         if (input == null) return rows;
         for (var entry : input.entrySet()) {
             if (entry.getValue() == null || entry.getValue() <= 0) continue;
-            if (rows.size() == cn.materialstockpile.server.TaskData.MAX_ITEMS) {
-                throw new IllegalArgumentException("单张材料表超过 512 种，请分开建任务。");
-            }
             JsonArray pair = new JsonArray();
             pair.add(entry.getKey());
             pair.add(entry.getValue());

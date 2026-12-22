@@ -479,7 +479,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
 
     private boolean send(String json) {
         if (!NetRoute.send(json)) {
-            this.status = "服务器没装本模组（或没连上），功能不可用";
+            this.status = "未能提交。请检查连接，大清单需要服务端更新到 2.43.2 或更高版本。";
             return false;
         }
         return true;

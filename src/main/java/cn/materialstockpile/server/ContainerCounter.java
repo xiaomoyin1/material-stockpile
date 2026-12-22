@@ -4,14 +4,8 @@ import cn.materialstockpile.util.ItemIds;
 import cn.materialstockpile.util.ItemSignature;
 import java.util.Map;
 import java.util.Set;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.Container;
-import net.minecraft.world.level.block.ChestBlock;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BundleContents;
 import net.minecraft.world.item.component.ItemContainerContents;
@@ -31,26 +25,6 @@ import net.minecraft.world.item.component.ItemContainerContents;
  */
 public final class ContainerCounter {
     public static final int MAX_DEPTH = 3;
-
-    /**
-     * 双箱子（以及大箱子）的两个方块会各自返回**同一个合并容器**，
-     * 如果每个方块都数一遍，整箱材料就被算了两次——于是「明明没齐却显示齐了」。
-     *
-     * <p>这里只让其中一个方块负责统计（坐标较小的那半），另一半直接跳过。
-     */
-    public static boolean isSecondaryHalf(BlockState state, BlockPos pos) {
-        if (state == null || pos == null || !state.hasProperty(BlockStateProperties.CHEST_TYPE)) {
-            return false;
-        }
-        if (state.getValue(BlockStateProperties.CHEST_TYPE) == ChestType.SINGLE) {
-            return false;
-        }
-        Direction connected = ChestBlock.getConnectedDirection(state);
-        if (connected == null) {
-            return false;
-        }
-        return pos.relative(connected).compareTo(pos) < 0;
-    }
 
     private ContainerCounter() {
     }

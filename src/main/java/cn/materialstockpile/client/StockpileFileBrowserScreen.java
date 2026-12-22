@@ -89,7 +89,7 @@ public final class StockpileFileBrowserScreen extends GuiCompat.Browser {
                 return;
             }
             if (!NetRoute.send(outcome.json())) {
-                this.setStatus("没连上服务器，也进不了本地模式", true);
+                this.setStatus("未能提交。请检查连接，大清单需要服务端更新到 2.43.2 或更高版本。", true);
                 return;
             }
             this.setStatus("已提交任务：" + cn.materialstockpile.util.FileTaskId.displayName(entry.getName()), false);

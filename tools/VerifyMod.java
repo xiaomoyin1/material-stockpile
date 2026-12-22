@@ -8,6 +8,9 @@ import cn.materialstockpile.client.MenuLayout.Slot;
 import cn.materialstockpile.net.Board;
 import cn.materialstockpile.net.ClientOps;
 import cn.materialstockpile.net.Payloads;
+import cn.materialstockpile.net.MessageParts;
+import cn.materialstockpile.server.WarehouseIndex;
+import net.minecraft.core.BlockPos;
 import cn.materialstockpile.net.TaskList;
 import cn.materialstockpile.server.ContainerCounter;
 import cn.materialstockpile.server.StockpileScanner;
@@ -158,7 +161,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.43.1", "2.43.1".equals(meta.get("version").getAsString()));
+            check("version == 2.43.2", "2.43.2".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -362,14 +365,15 @@ public final class VerifyMod {
         check("迁移保留需求", migrated.firstTask().required.getOrDefault("minecraft:stone", 0) == 12);
 
         Map<String, Integer> many = new LinkedHashMap<>();
-        for (int i = 0; i < TaskData.MAX_ITEMS + 40; i++) {
+        for (int i = 0; i < 4096; i++) {
             many.put("minecraft:test_" + i, 1);
         }
         TaskData big = new TaskData();
         big.required.putAll(many);
+        big.fillRequired.putAll(many);
         TaskData bigBack = TaskData.fromJson(big.toJson());
-        check("材料种数被限制在 " + TaskData.MAX_ITEMS,
-                bigBack.required.size() == TaskData.MAX_ITEMS);
+        check("4096 种建筑材料与 4096 种填充物存档往返无裁剪",
+                bigBack.required.equals(many) && bigBack.fillRequired.equals(many));
 
         TaskData clamped = TaskData.fromJson(
                 "{\"required\":{\"minecraft:stone\":999999999},\"hasBox\":false}");
@@ -569,12 +573,12 @@ public final class VerifyMod {
         t.applyRegion("minecraft:overworld", new int[]{1, 1, 1, 2, 1, 1}, StockpileScanner.MAX_VOLUME);
         Container box = new StubContainer(new ItemStack(Items.STONE, 40),
                 shulkerOf(new ItemStack(Items.APPLE, 8)), new ItemStack(Items.DIRT, 20));
-        StockpileScanner.BlockProbe probe = (x, y, z) -> x == 1 ? box : null;
-        StockpileScanner.scan(probe, t, 1);
-        StockpileScanner.scan(probe, t, 1);
-        check("扫描一半时修改倍数不重置扫描", t.scan.cursor == 1 && t.setMultiplier(3) == null
-                && t.scan.cursor == 1 && t.scan.accumulator.get(stone) == 40);
-        StockpileScanner.scan(probe, t, 1);
+        FakeWarehouse probe = new FakeWarehouse();
+        probe.boxes.put(new BlockPos(1, 1, 1), box);
+        probe.boxes.put(new BlockPos(2, 1, 1), new StubContainer());
+        t.scan.tick(probe, t, 1, 4);
+        check("扫描一半时修改倍数不重置扫描", t.setMultiplier(3) == null && t.stored.isEmpty());
+        t.scan.tick(probe, t, 1, 4);
         check("扫描包含只存在于填充物表的嵌套物品", t.stored.getOrDefault(apple, 0) == 8
                 && t.stored.size() == 2 && !t.stored.containsKey("minecraft:dirt"));
         check("2 倍改 3 倍不会叠乘，库存保持原数", t.requiredTotal() == 192 && t.missingTotal() == 152
@@ -655,118 +659,100 @@ public final class VerifyMod {
         check("多轮改倍不积累误差", reversible);
     }
 
-    private static void checkScanner() {
-        // 1) 线性下标还原坐标：每个格子必须恰好访问一次（非立方体区域最容易写错）
-        int sizeX = 10;
-        int sizeY = 19;
-        int sizeZ = 28;
-        long volume = (long) sizeX * sizeY * sizeZ;
-        boolean[][][] seen = new boolean[sizeX][sizeY][sizeZ];
-        int[] offset = new int[3];
-        boolean everyCellOnce = true;
-        for (long index = 0; index < volume; index++) {
-            StockpileScanner.offsetFor(index, sizeX, sizeZ, offset);
-            if (seen[offset[0]][offset[1]][offset[2]]) {
-                everyCellOnce = false;
-                break;
-            }
-            seen[offset[0]][offset[1]][offset[2]] = true;
+    private static final class FakeWarehouse implements WarehouseIndex.Probe {
+        final Map<BlockPos, Container> boxes = new LinkedHashMap<>();
+        int chunks, reads;
+        int missingX = Integer.MIN_VALUE;
+        @Override public boolean loaded(int cx, int cz) { return cx != missingX; }
+        @Override public Iterable<BlockPos> positions(int cx, int cz) {
+            chunks++;
+            if (!loaded(cx, cz)) return null;
+            return boxes.keySet().stream().filter(p -> (p.getX() >> 4) == cx && (p.getZ() >> 4) == cz).toList();
         }
-        check("下标还原坐标：每个格子恰好一次", everyCellOnce);
+        @Override public Container at(BlockPos pos) {
+            reads++;
+            if (!loaded(pos.getX() >> 4, pos.getZ() >> 4)) throw new AssertionError("未加载区块被访问");
+            return boxes.get(pos);
+        }
+        void stone(BlockPos pos, int n) {
+            boxes.put(pos, new StubContainer(new ItemStack(Items.STONE, n)));
+        }
+    }
 
-        // 2) 2400 格 > 单 tick 预算 2048，刚好能验证分帧与收尾
+    private static TaskData warehouse(int... bounds) {
         TaskData task = new TaskData();
-        task.id = "scan";
-        task.name = "扫描测试";
-        task.required.put("minecraft:stone", 100);
+        task.required.put("minecraft:stone", 500);
         task.hasBox = true;
-        task.dim = "minecraft:overworld";
-        task.setBox(new int[]{0, 0, 0, 39, 0, 59});
+        task.setBox(bounds);
+        return task;
+    }
 
-        Map<Long, Container> world = new HashMap<>();
-        world.put(key(1, 0, 1), new StubContainer(new ItemStack(Items.STONE, 5)));
-        world.put(key(2, 0, 2), new StubContainer(new ItemStack(Items.STONE, 7), new ItemStack(Items.DIRT, 3)));
-        StockpileScanner.BlockProbe probe = (x, y, z) -> world.get(key(x, y, z));
-
-        StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK); // 建几何
-        StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK); // 用一个预算
-        check("分帧扫描：一轮还没扫完", StockpileScanner.percent(task) > 0 && StockpileScanner.percent(task) < 100);
-        check("没扫完时不发布结果", !task.dirty && task.stored.isEmpty());
-
-        StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK); // 收尾
-        check("扫完后石头合计 12", task.stored.getOrDefault("minecraft:stone", 0) == 12);
-        check("任务外的泥土被过滤", !task.stored.containsKey("minecraft:dirt"));
-        check("扫完后发布并抬版本号", task.dirty && task.version == 1L);
-        check("两轮之间进度显示 100", StockpileScanner.percent(task) == 100);
-
+    private static void checkScanner() {
+        FakeWarehouse probe = new FakeWarehouse();
+        TaskData task = warehouse(0, 0, 0, 99, 99, 99);
+        String stone = "minecraft:stone";
+        BlockPos first = new BlockPos(0, 0, 0);
+        for (int i = 0; i < 100; ++i) probe.stone(new BlockPos(i, 0, i), 1);
+        probe.stone(new BlockPos(1, 100, 1), 10);
+        probe.stone(new BlockPos(100, 0, 1), 20);
+        task.scan.tick(probe, task, 256, 64);
+        check("100 万格稀疏选区只枚举 49 个区块、读取 100 个容器", probe.chunks == 49 && probe.reads == 100);
+        check("只缓存选区内的位置，不统计上下层与边界外物品", task.scan.containerCount() == 100
+                && task.stored.get(stone) == 100 && task.version == 1);
         task.dirty = false;
-        StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK);
-        check("冷却期不会重复计数", task.stored.getOrDefault("minecraft:stone", 0) == 12);
+        task.scan.tick(probe, task, 256, 64);
+        check("静止时不重新读容器", probe.reads == 100 && probe.chunks == 49 && !task.dirty);
+        probe.stone(first, 11);
+        for (int i = 0; i < 30; ++i) task.scan.markChanged(first);
+        task.scan.markChanged(new BlockPos(-1, 0, 0));
+        task.scan.tick(probe, task, 256, 64);
+        check("同一容器 30 次标脏合并成一次，更新库存差额", probe.reads == 101 && probe.chunks == 49
+                && task.stored.get(stone) == 110 && task.dirty && task.version == 2);
+        task.dirty = false;
+        task.scan.markChanged(first);
+        task.scan.tick(probe, task, 256, 64);
+        check("物品数量没变不重推", !task.dirty && task.version == 2);
+        BlockPos added = new BlockPos(5, 6, 7);
+        probe.stone(added, 4);
+        task.scan.markChanged(added);
+        task.scan.tick(probe, task, 256, 64);
+        check("新放容器及时纳入索引", task.scan.containerCount() == 101 && task.stored.get(stone) == 114);
+        probe.boxes.remove(added);
+        task.scan.markChanged(added);
+        task.scan.tick(probe, task, 256, 64);
+        check("拆掉容器扣回原库存", task.scan.containerCount() == 100 && task.stored.get(stone) == 110);
+        probe.stone(first, 2);
+        probe.boxes.remove(new BlockPos(9,0,9));
+        for (int i=0; i<WarehouseIndex.AUDIT_TICKS; ++i) task.scan.tick(probe, task, 256, 64);
+        check("漏掉通知时，周期复核能纠正改动和移除", task.stored.get(stone) == 100 && task.scan.containerCount() == 99);
 
-        // 3) 冷却结束后自动开始下一轮（这里曾经有个「扫完把 volume 清零，从此再也不扫」的 bug）
-        pump(probe, task);
-        check("内容没变时不抬版本号", task.version == 1L);
-
-        world.put(key(1, 0, 1), new StubContainer(new ItemStack(Items.STONE, 20)));
-        pump(probe, task);
-        check("内容变了能重新扫到", task.stored.getOrDefault("minecraft:stone", 0) == 27);
-        check("内容变了抬版本号", task.version == 2L);
-
-        // 4) 两份任务各扫各的，互不串味
-        TaskData tower = new TaskData();
-        tower.id = "tower";
-        tower.required.put("minecraft:stone", 10);
-        tower.hasBox = true;
-        tower.dim = "minecraft:overworld";
-        tower.setBox(new int[]{0, 0, 0, 3, 0, 3});
-
-        TaskData farm = new TaskData();
-        farm.id = "farm";
-        farm.required.put("minecraft:stone", 10);
-        farm.hasBox = true;
-        farm.dim = "minecraft:overworld";
-        farm.setBox(new int[]{100, 0, 100, 103, 0, 103});
-
-        Map<Long, Container> twoWorlds = new HashMap<>();
-        twoWorlds.put(key(1, 0, 1), new StubContainer(new ItemStack(Items.STONE, 4)));
-        twoWorlds.put(key(101, 0, 101), new StubContainer(new ItemStack(Items.STONE, 9)));
-        StockpileScanner.BlockProbe probe2 = (x, y, z) -> twoWorlds.get(key(x, y, z));
-
-        for (int i = 0; i < 6; i++) {
-            StockpileScanner.scan(probe2, tower, 64);
-            StockpileScanner.scan(probe2, farm, 64);
-        }
-        check("任务 A 只数自己区域里的（4）", tower.stored.getOrDefault("minecraft:stone", 0) == 4);
-        check("任务 B 只数自己区域里的（9）", farm.stored.getOrDefault("minecraft:stone", 0) == 9);
-
-        // 5) 区域超过体积上限时拒绝扫描
-        TaskData huge = new TaskData();
-        huge.required.put("minecraft:stone", 100);
-        huge.hasBox = true;
-        huge.dim = "minecraft:overworld";
-        huge.setBox(new int[]{0, 0, 0, 200, 99, 200}); // 201*100*201 = 4,040,100
-        check("超大区域体积超过上限", huge.boxVolume() > StockpileScanner.MAX_VOLUME);
-        for (int i = 0; i < 100; i++) {
-            StockpileScanner.scan(probe2, huge, 512);
-        }
-        check("超大区域被跳过，不读任何容器", huge.stored.isEmpty() && huge.version == 0L);
+        FakeWarehouse sparse = new FakeWarehouse();
+        TaskData sliced = warehouse(-16, 0, -1, 17, 0, 0);
+        BlockPos a = new BlockPos(-1, 0, -1), b = new BlockPos(17, 0, 0);
+        sparse.stone(a, 5);
+        sparse.stone(b, 7);
+        sliced.scan.tick(sparse, sliced, 2, 2);
+        check("负坐标选区按区块预算分帧，未完成不发布", sliced.stored.isEmpty() && sparse.chunks == 2
+                && sliced.scan.percent() > 0 && sliced.scan.percent() < 100);
+        sparse.stone(a, 10);
+        sliced.scan.markChanged(a);
+        sliced.scan.tick(sparse, sliced, 2, 8);
+        check("复核途中已扫位置被修改时优先重读", sliced.stored.get(stone) == 17 && sliced.scan.percent() == 100);
+        sliced.scan.markChanged(b);
+        sparse.boxes.put(b, new StubContainer(new ItemStack(Items.DIRT, 7)));
+        sliced.scan.tick(sparse, sliced, 4, 4);
+        check("容器仍在但只剩无关材料，旧数清除", sliced.stored.get(stone) == 10 && sliced.scan.containerCount() == 2);
+        TaskData other = warehouse(16, 0, 0, 17, 0, 0);
+        other.scan.tick(sparse, other, 4, 4);
+        check("不同任务的索引互不影响", other.stored.isEmpty() && sliced.stored.get(stone) == 10);
+        sliced.applyRegion("minecraft:overworld", new int[]{16,0,0,17,0,0}, StockpileScanner.MAX_VOLUME);
+        sliced.scan.tick(sparse, sliced, 4, 4);
+        check("改变选区时丢弃旧容器的缓存", sliced.stored.isEmpty() && sliced.scan.containerCount() == 1);
+        TaskData huge = warehouse(0,0,0,200,99,200);
+        int n = sparse.chunks;
+        huge.scan.tick(sparse, huge, 256, 64);
+        check("超大选区不触碰任何区块", huge.boxVolume() > StockpileScanner.MAX_VOLUME && n == sparse.chunks);
     }
-
-    /** 反复走扫描，直到越过冷却 + 完成一整轮。 */
-    private static void pump(StockpileScanner.BlockProbe probe, TaskData task) {
-        int calls = StockpileScanner.RESCAN_DELAY_TICKS + 12;
-        for (int i = 0; i < calls; i++) {
-            StockpileScanner.scan(probe, task, StockpileScanner.BUDGET_PER_TICK);
-        }
-    }
-
-    private static long key(int x, int y, int z) {
-        return ((long) (x & 0xFFFF) << 40) | ((long) (y & 0xFFFF) << 20) | (z & 0xFFFF);
-    }
-
-    // ------------------------------------------------------------------
-    // HUD 锚点
-    // ------------------------------------------------------------------
 
     private static void checkHudAnchor() {
         int pw = 100;
@@ -1198,37 +1184,31 @@ public final class VerifyMod {
     }
 
     // ------------------------------------------------------------------
-    // 双箱子：左右两个方块返回同一个合并容器，只能算一次
-    // ------------------------------------------------------------------
-
+    // 大箱子的库存实际存放在两个方块实体中。
     private static void checkChestHalves() {
-        net.minecraft.world.level.block.state.BlockState left = net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState()
-                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING,
-                        net.minecraft.core.Direction.NORTH)
-                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.CHEST_TYPE,
-                        net.minecraft.world.level.block.state.properties.ChestType.LEFT);
-        net.minecraft.world.level.block.state.BlockState right = left.setValue(
-                net.minecraft.world.level.block.state.properties.BlockStateProperties.CHEST_TYPE,
-                net.minecraft.world.level.block.state.properties.ChestType.RIGHT);
-
-        net.minecraft.core.BlockPos a = new net.minecraft.core.BlockPos(10, 64, 10);
-        net.minecraft.core.Direction dir = net.minecraft.world.level.block.ChestBlock.getConnectedDirection(left);
-        net.minecraft.core.BlockPos b = a.relative(dir);
-
-        boolean skipA = ContainerCounter.isSecondaryHalf(left, a);
-        boolean skipB = ContainerCounter.isSecondaryHalf(right, b);
-        check("双箱子只跳过其中一个半边", skipA != skipB);
-        check("被跳过的那半坐标更大", (skipA ? a : b).compareTo(skipA ? b : a) > 0);
-
-        net.minecraft.world.level.block.state.BlockState single = net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState()
-                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.CHEST_TYPE,
-                        net.minecraft.world.level.block.state.properties.ChestType.SINGLE);
-        check("单箱子不跳过", !ContainerCounter.isSecondaryHalf(single, a));
-        check("非箱子方块不跳过", !ContainerCounter.isSecondaryHalf(
-                net.minecraft.world.level.block.Blocks.STONE.defaultBlockState(), a));
-        check("空状态不崩", !ContainerCounter.isSecondaryHalf(null, a));
+        FakeWarehouse world = new FakeWarehouse();
+        BlockPos left = new BlockPos(15, 64, 3), right = new BlockPos(16, 64, 3);
+        world.stone(left, 13);
+        world.stone(right, 21);
+        TaskData task = warehouse(15,64,3,16,64,3);
+        task.scan.tick(world, task, 10, 4);
+        check("跨区块双箱左右两半各计一次", task.stored.get("minecraft:stone") == 34 && world.reads == 2);
+        world.stone(left, 10);
+        world.stone(right, 24);
+        task.scan.markChanged(left);
+        task.scan.markChanged(right);
+        task.scan.tick(world, task, 10, 4);
+        check("模拟漏斗转移，两个位置一起结算，库存总数不变", task.stored.get("minecraft:stone") == 34
+                && task.version == 1 && world.reads == 4);
+        world.stone(right, 29);
+        task.scan.markChanged(right);
+        task.scan.tick(world, task, 10, 4);
+        check("右半箱变化时只读右半", task.stored.get("minecraft:stone") == 39 && world.reads == 5);
+        TaskData half = warehouse(15,64,3,15,64,3);
+        half.scan.tick(world, half, 10, 4);
+        check("只框半箱时不读取选区外方块", half.stored.get("minecraft:stone") == 10 && world.reads == 6);
     }
-    // ------------------------------------------------------------------
+
     // 滚动条拖动换算
     // ------------------------------------------------------------------
 
@@ -1575,22 +1555,28 @@ public final class VerifyMod {
         task.setBox(new int[]{0, 0, 0, 3, 0, 3});
         task.hasBox = true;
 
-        // 第一次只建几何
-        StockpileScanner.scan(unloadedProbe(), task, 64);
+        FakeWarehouse world = new FakeWarehouse();
+        world.missingX = 0;
         task.stored.put("minecraft:stone", 7);
-
-        int processed = StockpileScanner.scan(unloadedProbe(), task, 64);
-        check("区块没加载时不推进扫描", processed == 0);
-        check("区块没加载时保留已统计的数字", task.stored.getOrDefault("minecraft:stone", 0) == 7);
+        task.scan.tick(world, task, 64, 8);
+        check("区块缺失时不访问方块且保留库存", world.reads == 0 && task.stored.get("minecraft:stone") == 7);
         check("区块没加载时标记等待", task.scan.waitingForChunk);
-
-        // 加载回来：继续扫完这一轮，数字才按实际结果更新
-        for (int i = 0; i < 40 && task.scan.cooldown == 0; i++) {
-            StockpileScanner.scan(loadedEmptyProbe(), task, 64);
-        }
-        check("区块加载回来后继续扫完一轮", task.scan.cooldown > 0 || task.scan.cursor == 0);
-        check("扫完一轮后等待标记清除", !task.scan.waitingForChunk);
-        check("扫完一轮按实际（空箱）结果更新", task.stored.isEmpty());
+        world.missingX = -1;
+        task.scan.tick(world, task, 64, 8);
+        check("区块恢复后空仓库按实际库存更新", task.stored.isEmpty() && !task.scan.waitingForChunk);
+        BlockPos pos = new BlockPos(1,0,1);
+        world.stone(pos, 5);
+        task.scan.markChanged(pos);
+        task.scan.tick(world, task, 64, 8);
+        check("无关区块卸载不影响缓存", !task.scan.unload(5, 0) && task.scan.containerCount() == 1);
+        world.missingX = 0;
+        task.scan.unload(0, 0);
+        task.scan.tick(world, task, 64, 8);
+        check("卸载清除索引但保留上轮统计", task.stored.get("minecraft:stone") == 5 && task.scan.waitingForChunk);
+        world.missingX = -1;
+        world.stone(pos, 9);
+        task.scan.tick(world, task, 64, 8);
+        check("重载后重新构建完整索引", task.stored.get("minecraft:stone") == 9 && !task.scan.waitingForChunk);
 
         // 快照里带上「仓库没加载」标志
         TaskData snapTask = new TaskData();
@@ -1605,29 +1591,6 @@ public final class VerifyMod {
         check("未加载标志会存档往返", !Board.fromJson(snapTask.snapshot().toJson()).boxLoaded);
     }
 
-    private static StockpileScanner.BlockProbe unloadedProbe() {
-        return new StockpileScanner.BlockProbe() {
-            @Override
-            public boolean isLoaded(int x, int z) {
-                return false;
-            }
-
-            @Override
-            public net.minecraft.world.Container containerAt(int x, int y, int z) {
-                return null;
-            }
-        };
-    }
-
-    private static StockpileScanner.BlockProbe loadedEmptyProbe() {
-        return new StockpileScanner.BlockProbe() {
-            @Override
-            public net.minecraft.world.Container containerAt(int x, int y, int z) {
-                return null;
-            }
-        };
-    }
-    // ------------------------------------------------------------------
     // Shift+拖动框选：拖拽区域 -> 行号区间
     // ------------------------------------------------------------------
 
@@ -2005,29 +1968,89 @@ public final class VerifyMod {
         check("超大上行先拦截，不截断 JSON", !Payloads.fitsRequest("x".repeat(32001), 32000));
         check("中文按实际 UTF-8 字节预算", !Payloads.fitsRequest("塔".repeat(12000), 32000));
         Map<String, Integer> many = new LinkedHashMap<>();
-        for (int i = 0; i < TaskData.MAX_ITEMS; i++) {
-            String id = "minecraft:material_" + i;
-            many.put(id, 1000 + i);
-            board.fillRows.add(new Board.Row(id, 1000 + i, 0, List.of(new Board.Claim("Tester", 123))));
-            board.rows.add(new Board.Row(id, 5000 + i, 0, List.of(new Board.Claim("Alex", 321))));
+        for (int i = 0; i < 6000; i++) {
+            String id = "minecraft:shulker_box#" + String.format(java.util.Locale.ROOT, "%08x", i);
+            many.put(id, i + 1);
         }
-        FriendlyByteBuf large = new FriendlyByteBuf(Unpooled.buffer());
-        String json = board.toJson();
-        Payloads.S2C_CODEC.encode(large, new Payloads.BoardMessage(json));
-        String restored = Payloads.S2C_CODEC.decode(large).json();
-        check("超过 32000 字符的双页看板完整往返", json.length() > Payloads.MAX_JSON && json.equals(restored)
-                && Board.fromJson(restored).fillRows.size() == TaskData.MAX_ITEMS);
-        check("512 项任务完整发送", com.google.gson.JsonParser.parseString(
-                ClientOps.task("big", "塔", "", many)).getAsJsonObject().getAsJsonArray("items").size() == 512);
-        boolean rejected = false;
-        try { ClientOps.task("big", "塔", "", many, 500); }
-        catch (IllegalArgumentException expected) { rejected = true; }
-        check("预算不足不生成残缺任务", rejected);
-        many.put("minecraft:extra", 1);
-        rejected = false;
-        try { ClientOps.task("big", "塔", "", many); }
-        catch (IllegalArgumentException expected) { rejected = true; }
-        check("超出种类上限明确拒绝", rejected);
+        String request = ClientOps.task("large", "仓库测试", "塔.litematic", many, many, MessageParts.REQUEST_BYTES);
+        String restored = transfer(request, true);
+        var parsed = com.google.gson.JsonParser.parseString(restored).getAsJsonObject();
+        check("6000 种建筑材料和 6000 种填充物完整发送", request.length() > Payloads.MAX_JSON
+                && request.equals(restored) && parsed.getAsJsonArray("items").size() == 6000
+                && parsed.getAsJsonArray("fill").size() == 6000);
+        Map<String, Integer> serverItems = new HashMap<>();
+        try {
+            var parser = cn.materialstockpile.server.StockpileServer.class.getDeclaredMethod("parseNeeds",
+                    com.google.gson.JsonArray.class, Map.class, Set.class);
+            parser.setAccessible(true);
+            parser.invoke(null, parsed.getAsJsonArray("items"), serverItems, new HashSet<String>());
+        } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+        check("服务端解析不在第 512 项停止", serverItems.equals(many));
+        TaskData big = new TaskData();
+        check("大清单可建立任务并调整倍数", big.importNeeds(serverItems, serverItems, 1) == null
+                && big.setMultiplier(3) == null && big.required.size() == 6000);
+        String tail = "minecraft:shulker_box#0000176f";
+        TaskData saved = TaskData.fromJson(com.google.gson.JsonParser.parseString(big.toJson().toString()).getAsJsonObject());
+        check("大清单存档重载保留倍数和两页末项", saved.multiplier() == 3 && saved.required.get(tail) == 18000
+                && saved.fillRequired.get(tail) == 18000 && saved.required.equals(big.required));
+        String json = saved.snapshot().toJson();
+        String down = transfer(json, false);
+        Board back = Board.fromJson(down);
+        check("超出原下行包大小的看板也完整往返", json.length() > Payloads.MAX_BOARD_JSON
+                && json.equals(down) && back.rows.size() == 6000 && back.fillRows.size() == 6000);
+        String utf = "a".repeat(MessageParts.PART_BYTES - 1) + "塔📦";
+        check("跨分包的中文和四字节字符无损", utf.equals(transfer(utf, true)));
+        List<MessageParts.Part> parts = new ArrayList<>();
+        MessageParts.send(request, MessageParts.REQUEST_BYTES, parts::add);
+        var rx = new MessageParts.Receiver(MessageParts.REQUEST_BYTES);
+        check("首包不能提前提交", rx.accept(parts.getFirst(), 1) == null && rx.pending());
+        boolean refused = false;
+        try { rx.accept(parts.get(2), 2); } catch (IllegalArgumentException expected) { refused = true; }
+        check("丢包或乱序不提交残缺任务", refused && !rx.pending());
+        rx.accept(parts.getFirst(), 3);
+        check("中断的传输到期释放", rx.expired(31_000_000_000L));
+        refused = false;
+        try { rx.accept(parts.get(1), 31_000_000_000L); } catch (IllegalArgumentException expected) { refused = true; }
+        check("过期后拒绝孤立续包", refused && !rx.pending());
+        check("超出内存保护预算时不发送任何半包", !MessageParts.send(request, 512, part -> {
+            throw new AssertionError("已发出部分数据");
+        }));
+        var limited = new MessageParts.Receiver(100);
+        refused = false;
+        try { limited.accept(parts.getFirst(), 1); } catch (IllegalArgumentException expected) { refused = true; }
+        check("接收端先检查声明长度", refused && !limited.pending());
+        var ids = new LinkedHashMap<String,Integer>();
+        for (Item item : net.minecraft.core.registries.BuiltInRegistries.ITEM) {
+            if (item != Items.AIR) ids.put(ItemIds.of(item), 1);
+            if (ids.size() == 513) break;
+        }
+        String boundary = ClientOps.task("small", "塔", "", ids);
+        check("513 种不同注册物品可提交", ids.size() == 513 && com.google.gson.JsonParser.parseString(boundary)
+                .getAsJsonObject().getAsJsonArray("items").size() == 513);
+    }
+
+    private static String transfer(String json, boolean up) {
+        int limit = up ? MessageParts.REQUEST_BYTES : MessageParts.BOARD_BYTES;
+        var rx = new MessageParts.Receiver(limit);
+        List<String> messages = new ArrayList<>();
+        boolean sent = MessageParts.send(json, limit, part -> {
+            FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+            try {
+                MessageParts.Part decoded;
+                if (up) {
+                    Payloads.TASK_PART_CODEC.encode(buf, new Payloads.TaskPart(part));
+                    if (buf.readableBytes() > 32000) throw new AssertionError("分包超长");
+                    decoded = Payloads.TASK_PART_CODEC.decode(buf).part();
+                } else {
+                    Payloads.BOARD_PART_CODEC.encode(buf, new Payloads.BoardPart(part));
+                    decoded = Payloads.BOARD_PART_CODEC.decode(buf).part();
+                }
+                String result = rx.accept(decoded, System.nanoTime());
+                if (result != null) messages.add(result);
+            } finally { buf.release(); }
+        });
+        if (!sent || messages.size() != 1 || rx.pending()) throw new AssertionError("组包失败");
+        return messages.getFirst();
     }
 
     // ------------------------------------------------------------------

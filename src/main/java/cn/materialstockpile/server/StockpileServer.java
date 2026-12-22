@@ -3,6 +3,7 @@ package cn.materialstockpile.server;
 import cn.materialstockpile.MaterialStockpile;
 import cn.materialstockpile.net.ClientOps;
 import cn.materialstockpile.net.Payloads;
+import cn.materialstockpile.net.MessageParts;
 import cn.materialstockpile.util.ItemIds;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -41,6 +42,7 @@ public final class StockpileServer {
     private static MinecraftServer currentServer;
     private static long lastBroadcastMillis;
     private static int ticks;
+    private static final Map<java.util.UUID, MessageParts.Receiver> incoming = new HashMap<>();
 
     private StockpileServer() {
     }
@@ -49,6 +51,11 @@ public final class StockpileServer {
         ServerPlayNetworking.registerGlobalReceiver(Payloads.C2S,
                 (message, context) -> context.server().execute(() -> handle(message.json(), context.player())));
 
+        ServerPlayNetworking.registerGlobalReceiver(Payloads.TASK_PART,
+                (message, context) -> context.server().execute(() -> receivePart(message.part(), context.player())));
+        ServerPlayConnectionEvents.DISCONNECT.register(
+                (handler, srv) -> srv.execute(() -> incoming.remove(handler.player.getUUID())));
+        StockpileScanner.registerEvents();
         ServerPlayConnectionEvents.JOIN.register(
                 (handler, sender, srv) -> srv.execute(() -> {
                     sendCatalogue(handler.player);
@@ -81,6 +88,8 @@ public final class StockpileServer {
 
         if ((++ticks % 40) == 0) {
             ServerConfig.maybeReload();
+            long now = System.nanoTime();
+            incoming.values().removeIf(receiver -> receiver.expired(now));
         }
 
         StockpileScanner.tick(srv, STATE);
@@ -97,6 +106,8 @@ public final class StockpileServer {
     }
 
     private static void onStopping(MinecraftServer srv) {
+        incoming.clear();
+        StockpileScanner.clear();
         if (STATE.isLoaded()) {
             STATE.save(srv);
         }
@@ -106,7 +117,31 @@ public final class StockpileServer {
     // 报文处理
     // ------------------------------------------------------------------
 
+    private static void receivePart(MessageParts.Part part, ServerPlayer player) {
+        if (player == null) return;
+        java.util.UUID sender = player.getUUID();
+        if (!ServerConfig.canEdit(player)) {
+            incoming.remove(sender);
+            if (part.offset() == 0) reply(player, "§c你没有权限改备货任务。");
+            return;
+        }
+        MessageParts.Receiver receiver = incoming.computeIfAbsent(sender,
+                ignored -> new MessageParts.Receiver(MessageParts.REQUEST_BYTES));
+        try {
+            String json = receiver.accept(part, System.nanoTime());
+            if (json != null) handle(json, player, true);
+        } catch (IllegalArgumentException ex) {
+            reply(player, "§c" + ex.getMessage() + "，原任务未修改。");
+        } finally {
+            if (!receiver.pending()) incoming.remove(sender);
+        }
+    }
+
     private static void handle(String json, ServerPlayer player) {
+        handle(json, player, false);
+    }
+
+    private static void handle(String json, ServerPlayer player, boolean fragmented) {
         if (player == null) {
             return;
         }
@@ -119,6 +154,7 @@ public final class StockpileServer {
             String op = stringOr(root, "op", "");
             String id = stringOr(root, "id", "");
 
+            if (fragmented && !ClientOps.TASK.equals(op) && !ClientOps.ADD_FILL.equals(op)) return;
             switch (op) {
                 case ClientOps.HELLO -> {
                     sendCatalogue(player);
@@ -146,7 +182,7 @@ public final class StockpileServer {
         TaskData task = STATE.task(id);
         if (task == null || !task.fillRequired.isEmpty() || !ServerConfig.canEdit(player)) return;
         JsonArray items = root.getAsJsonArray("fill");
-        if (items == null || items.isEmpty() || items.size() > TaskData.MAX_ITEMS) return;
+        if (items == null || items.isEmpty()) return;
         Map<String, Integer> fill = new HashMap<>();
         parseNeeds(items, fill, new LinkedHashSet<>());
         if (fill.isEmpty()) return;
@@ -199,12 +235,6 @@ public final class StockpileServer {
             return;
         }
 
-        if (root.getAsJsonArray("items").size() > TaskData.MAX_ITEMS
-                || (root.has("fill") && root.get("fill").isJsonArray()
-                && root.getAsJsonArray("fill").size() > TaskData.MAX_ITEMS)) {
-            reply(player, "§c材料种类超过单表上限 " + TaskData.MAX_ITEMS + "，没有修改任务。");
-            return;
-        }
         Map<String, Integer> needs = new HashMap<>();
         Set<String> unknown = new LinkedHashSet<>();
         parseNeeds(root.getAsJsonArray("items"), needs, unknown);
@@ -288,9 +318,6 @@ public final class StockpileServer {
                 continue;
             }
             out.merge(itemId, need, (a, b) -> (int) Math.min((long) a + b, Integer.MAX_VALUE));
-            if (out.size() >= TaskData.MAX_ITEMS) {
-                break;
-            }
         }
     }
 
@@ -408,7 +435,7 @@ public final class StockpileServer {
             reply(player, "§c这份任务已经不在了。");
             return;
         }
-        task.invalidateScan();
+        task.scan.reset();
         sendBoard(player);
     }
 

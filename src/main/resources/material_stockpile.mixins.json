@@ -1,0 +1,8 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "cn.materialstockpile.storagehook",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": ["MixinLevelInventory"],
+  "injectors": {"defaultRequire": 1}
+}

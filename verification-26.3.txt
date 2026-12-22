@@ -1,18 +1,15 @@
-Material Stockpile 2.43.1  |  Minecraft 26.3
-JDK 25.0.5 / Fabric Loader 0.20.1 / Fabric API 0.167.0+26.3
-Litematica 0.29.1 / MaLiLib 0.30.2
-SHA-256  082D4BE8DCCB61112DE6C3C487424507FA7A99A6C16B2B9F43AFBA9BE7207967
+Material Stockpile 2.43.2 | Minecraft 26.3
+JDK 25.0.5 / fabric-api 0.167.0+26.3 / fabricloader 0.20.1 / litematica 0.29.1 / malilib 0.30.2 / material_stockpile 2.43.2 / minecraft 26.3
+SHA-256  76ca3bcec7388973add44d8e4f03842a6d765d992bd39c758191b65b71544898
 
-Verified packaged JAR integrity and version-specific metadata.
-480 offline assertions and 9 Fabric Loader checks passed.
-QuickCraft was absent, so the optional external API check was skipped.
-The Fabric check loads the mod and verifies transformed client classes without opening the game UI.
-Live multiplayer gameplay and visual placement were not tested.
+Tested the packaged mod, with 487 offline assertions and 10 Fabric Loader checks passing.
+Inventory tests use simulated container positions and changes. No in-game UI or live multiplayer stress test.
+The single environment-dependent skip is recorded below.
 
 [PASS] fabric.mod.json 已打进包里
 [PASS] mod id == material_stockpile
 [PASS] environment == *
-[PASS] version == 2.43.1
+[PASS] version == 2.43.2
 [PASS] 主入口可加载: cn.materialstockpile.MaterialStockpile
 [PASS] 客户端入口可加载: cn.materialstockpile.client.MaterialStockpileClient
 [PASS] 依赖与当前 Minecraft 26.3 匹配
@@ -71,7 +68,7 @@ Live multiplayer gameplay and visual placement were not tested.
 [PASS] 迁移保留任务名
 [PASS] 迁移补上了 id
 [PASS] 迁移保留需求
-[PASS] 材料种数被限制在 512
+[PASS] 4096 种建筑材料与 4096 种填充物存档往返无裁剪
 [PASS] 单项需求被夹到上限
 [PASS] 设仓库区域成功
 [PASS] 设完 hasBox 为真
@@ -166,21 +163,20 @@ Live multiplayer gameplay and visual placement were not tested.
 [PASS] 任务报文带文件名
 [PASS] 任务报文含三种材料
 -- 扫描状态机 --
-[PASS] 下标还原坐标：每个格子恰好一次
-[PASS] 分帧扫描：一轮还没扫完
-[PASS] 没扫完时不发布结果
-[PASS] 扫完后石头合计 12
-[PASS] 任务外的泥土被过滤
-[PASS] 扫完后发布并抬版本号
-[PASS] 两轮之间进度显示 100
-[PASS] 冷却期不会重复计数
-[PASS] 内容没变时不抬版本号
-[PASS] 内容变了能重新扫到
-[PASS] 内容变了抬版本号
-[PASS] 任务 A 只数自己区域里的（4）
-[PASS] 任务 B 只数自己区域里的（9）
-[PASS] 超大区域体积超过上限
-[PASS] 超大区域被跳过，不读任何容器
+[PASS] 100 万格稀疏选区只枚举 49 个区块、读取 100 个容器
+[PASS] 只缓存选区内的位置，不统计上下层与边界外物品
+[PASS] 静止时不重新读容器
+[PASS] 同一容器 30 次标脏合并成一次，更新库存差额
+[PASS] 物品数量没变不重推
+[PASS] 新放容器及时纳入索引
+[PASS] 拆掉容器扣回原库存
+[PASS] 漏掉通知时，周期复核能纠正改动和移除
+[PASS] 负坐标选区按区块预算分帧，未完成不发布
+[PASS] 复核途中已扫位置被修改时优先重读
+[PASS] 容器仍在但只剩无关材料，旧数清除
+[PASS] 不同任务的索引互不影响
+[PASS] 改变选区时丢弃旧容器的缓存
+[PASS] 超大选区不触碰任何区块
 -- HUD 锚点 --
 [PASS] 左上角坐标
 [PASS] 右上角坐标
@@ -409,21 +405,20 @@ Live multiplayer gameplay and visual placement were not tested.
 [PASS] 品种键的基础 id 正确
 [PASS] NBT 统计也按品种键分开
 -- 区块未加载时保留统计 --
-[PASS] 区块没加载时不推进扫描
-[PASS] 区块没加载时保留已统计的数字
+[PASS] 区块缺失时不访问方块且保留库存
 [PASS] 区块没加载时标记等待
-[PASS] 区块加载回来后继续扫完一轮
-[PASS] 扫完一轮后等待标记清除
-[PASS] 扫完一轮按实际（空箱）结果更新
+[PASS] 区块恢复后空仓库按实际库存更新
+[PASS] 无关区块卸载不影响缓存
+[PASS] 卸载清除索引但保留上轮统计
+[PASS] 重载后重新构建完整索引
 [PASS] 默认认为仓库已加载
 [PASS] 等待区块时快照标记未加载
 [PASS] 未加载标志会存档往返
 -- 双箱子只算一次 --
-[PASS] 双箱子只跳过其中一个半边
-[PASS] 被跳过的那半坐标更大
-[PASS] 单箱子不跳过
-[PASS] 非箱子方块不跳过
-[PASS] 空状态不崩
+[PASS] 跨区块双箱左右两半各计一次
+[PASS] 模拟漏斗转移，两个位置一起结算，库存总数不变
+[PASS] 右半箱变化时只读右半
+[PASS] 只框半箱时不读取选区外方块
 -- 配置面板 --
 [PASS] 中文语言文件已打包
 [PASS] 配置项的名字和说明都有翻译
@@ -470,15 +465,15 @@ Live multiplayer gameplay and visual placement were not tested.
 [PASS] 单次最多喂 64 种材料
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 的 @Mixin 指向 com.yiyihehe.quickcraft.litematica.QuickLitematicaMaterialLists
-[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 getVisibleMaterialRequests @RETURN
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 hasVisibleMaterialLists @RETURN
+[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 getVisibleMaterialRequests @RETURN
 [PASS] QuickCraft mixin 配置已打进包里
 [SKIP] 没装 QuickCraft，跳过接口核对（mixin 注入点上面已验）
 -- Mixin 注入点 --
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 的 @Mixin 指向 fi.dy.masa.malilib.gui.GuiBase
-[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 initGui @HEAD
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 extractRenderState @HEAD
+[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 initGui @HEAD
 [PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 的 @Mixin 指向 fi.dy.masa.litematica.gui.GuiPlacementConfiguration
 [PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 注入 initGui @RETURN
@@ -515,13 +510,23 @@ Live multiplayer gameplay and visual placement were not tested.
 [PASS] 空任务目录也能编成报文
 [PASS] 超大上行先拦截，不截断 JSON
 [PASS] 中文按实际 UTF-8 字节预算
-[PASS] 超过 32000 字符的双页看板完整往返
-[PASS] 512 项任务完整发送
-[PASS] 预算不足不生成残缺任务
-[PASS] 超出种类上限明确拒绝
-RESULT: 480 passed, 0 failed
+[PASS] 6000 种建筑材料和 6000 种填充物完整发送
+[PASS] 服务端解析不在第 512 项停止
+[PASS] 大清单可建立任务并调整倍数
+[PASS] 大清单存档重载保留倍数和两页末项
+[PASS] 超出原下行包大小的看板也完整往返
+[PASS] 跨分包的中文和四字节字符无损
+[PASS] 首包不能提前提交
+[PASS] 丢包或乱序不提交残缺任务
+[PASS] 中断的传输到期释放
+[PASS] 过期后拒绝孤立续包
+[PASS] 超出内存保护预算时不发送任何半包
+[PASS] 接收端先检查声明长度
+[PASS] 513 种不同注册物品可提交
+RESULT: 487 passed, 0 failed
 
--- Isolated Fabric Loader class transformation and linkage --
+-- Fabric class loading and Mixin checks --
+[PASS] Level -> materialstockpile$inventoryChanged
 [PASS] Litematica main menu extends MaLiLib GuiBase
 [PASS] GuiBase -> materialstockpile$resetLayout
 [PASS] GuiBase -> materialstockpile$ensureButton
