@@ -26,45 +26,61 @@ import net.minecraft.world.item.component.ItemContainerContents;
 public final class ContainerCounter {
     public static final int MAX_DEPTH = 3;
 
+    private static int sum(int a, int b) {
+        return (int) Math.min(Integer.MAX_VALUE, (long) a + b);
+    }
+
     private ContainerCounter() {
     }
 
     public static void countContainer(Container container, Map<String, Integer> out, Set<String> filter) {
+        countContainer(container, out, filter, Set.of());
+    }
+
+    /** 对填充物严格区分空盒和带内容的盒。同一盒子只能贡献一次本体。 */
+    public static void countContainer(Container container, Map<String, Integer> out, Set<String> filter,
+                                      Set<String> exact) {
         if (container == null || out == null) {
             return;
         }
         int size = container.getContainerSize();
         for (int i = 0; i < size; i++) {
-            addStack(container.getItem(i), out, filter, 0);
+            addStack(container.getItem(i), out, filter, 0, exact);
         }
     }
 
     /** 单个物品堆叠（含其内部容器内容）计入 out。 */
     public static void addStack(ItemStack stack, Map<String, Integer> out, Set<String> filter, int depth) {
+        addStack(stack, out, filter, depth, Set.of());
+    }
+
+    private static void addStack(ItemStack stack, Map<String, Integer> out, Set<String> filter,
+                                 int depth, Set<String> exact) {
         if (stack == null || stack.isEmpty() || out == null) {
             return;
         }
 
         String id = ItemIds.of(stack.getItem());
-        if (filter == null || filter.contains(id)) {
-            out.merge(id, stack.getCount(), Integer::sum);
-        }
         ItemContainerContents containerContents = stack.get(DataComponents.CONTAINER);
         BundleContents bundleContents = stack.get(DataComponents.BUNDLE_CONTENTS);
-        if (containerContents == null && bundleContents == null) return;
-        // 只有容器需要额外识别内容物品种。
-        String variant = ItemSignature.keyOf(stack);
-        if (ItemSignature.hasVariant(variant)
-                && (filter == null || filter.contains(variant))) {
-            out.merge(variant, stack.getCount(), Integer::sum);
+        boolean mayContain = containerContents != null || bundleContents != null;
+        String variant = mayContain ? ItemSignature.keyOf(stack) : id;
+        boolean packed = ItemSignature.hasVariant(variant);
+        if (packed && (filter == null || filter.contains(variant))) {
+            out.merge(variant, stack.getCount(), ContainerCounter::sum);
         }
+        if ((!packed || (!exact.contains(id) && (filter == null || !filter.contains(variant))))
+                && (filter == null || filter.contains(id))) {
+            out.merge(id, stack.getCount(), ContainerCounter::sum);
+        }
+        if (!mayContain) return;
         if (depth >= MAX_DEPTH) {
             return;
         }
 
         if (containerContents != null) {
             for (ItemStack inner : containerContents.nonEmptyItemCopyStream().toList()) {
-                addStack(inner, out, filter, depth + 1);
+                addStack(inner, out, filter, depth + 1, exact);
             }
         }
 
@@ -76,7 +92,7 @@ public final class ContainerCounter {
                 }
                 String innerId = ItemIds.of(inner.item().value());
                 if (filter == null || filter.contains(innerId)) {
-                    out.merge(innerId, inner.count(), Integer::sum);
+                    out.merge(innerId, inner.count(), ContainerCounter::sum);
                 }
             }
         }

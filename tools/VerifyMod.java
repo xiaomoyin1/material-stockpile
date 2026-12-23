@@ -110,6 +110,7 @@ public final class VerifyMod {
             run("潜影盒换算", VerifyMod::checkBoxMath);
             run("批量认领计算", VerifyMod::checkClaimPlanner);
             run("框选行区间", VerifyMod::checkRowBand);
+            run("独立进度和容器入库", VerifyMod::checkFillProgress);
             run("滚动条拖动", VerifyMod::checkScrollBar);
             run("忽略材料", VerifyMod::checkIgnore);
             run("容器填充物", VerifyMod::checkContainerNeeds);
@@ -161,7 +162,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.43.2", "2.43.2".equals(meta.get("version").getAsString()));
+            check("version == 2.44.0", "2.44.0".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -1414,6 +1415,12 @@ public final class VerifyMod {
 
         String woodKey = ItemSignature.keyOf(woodBox);
         String stoneKey = ItemSignature.keyOf(stoneBox);
+        var totals = new java.util.HashMap<String, Integer>();
+        var generic = "minecraft:shulker_box";
+        ContainerCounter.countContainer(new StubContainer(emptyBox, woodBox, stoneBox),
+                totals, java.util.Set.of(generic, woodKey), java.util.Set.of(generic, woodKey));
+        check("空盒、木盒和石盒不重复抵扣", totals.getOrDefault(generic, 0) == 1
+                && totals.getOrDefault(woodKey, 0) == 1);
         check("装了木头的潜影盒带品种后缀", ItemSignature.hasVariant(woodKey));
         check("木头的和石头的不是同一个键", !woodKey.equals(stoneKey));
         check("同内容同键", woodKey.equals(ItemSignature.keyOf(woodBox.copy())));
@@ -1535,7 +1542,41 @@ public final class VerifyMod {
                         && json.contains("minecraft:stone"));
     }
 
+    private static void checkFillProgress() {
+        StockpileState state = new StockpileState();
+        TaskData task = state.ensureTask("fill-progress");
+        String a = "minecraft:stone";
+        String b = "minecraft:apple";
+        task.required.put(a, 4);
+        task.stored.put(a, 4);
+        task.fillRequired.put(b, 8);
+        task.stored.put(b, 3);
+        task.fillClaims.put(b, new java.util.LinkedHashMap<>(Map.of("Alex", 5)));
+        Board board = Board.fromJson(task.snapshot().toJson()).displayWithCarried(Map.of(b, 5));
+        Board.Row row = board.sortedFillDisplay().getFirst();
+        check("入库3/8，背包5，已认领5，仍缺5且不打勾", row.got() == 3 && !row.done()
+                && row.missing() == 5 && !board.allComplete());
+        check("建筑100%，填充37.5%", board.progress() == 1 && board.fillProgress() == 0.375
+                && ItemIds.formatPercent(board.fillProgress()).equals("37.5%"));
+        check("缺一个也不四舍五入为100%", ItemIds.formatPercent(0.99999).equals("99.9%"));
+        TaskList.Summary summary = TaskList.fromJson(state.catalogue().toJson()).find(task.id);
+        check("目录分开同步", summary.buildProgress() == 1 && summary.fillProgress() == 0.375);
+        task.stored.put(b, 8);
+        check("8/8 才打勾", task.snapshot().fillRows.getFirst().done() && task.snapshot().allComplete());
+        task.stored.put(b, 7);
+        check("取出一个取消勾", !task.snapshot().fillRows.getFirst().done());
+        task.fillIgnored.add(b);
+        check("填充忽略项排除", task.snapshot().fillTotalNeed() == 0 && task.snapshot().allComplete());
+    }
+
     private static void checkScrollBar() {
+        ScrollBar.Pages pages = new ScrollBar.Pages();
+        pages.set(false, 42, 200);
+        pages.set(true, ScrollBar.scrollForDrag(pages.get(true), 75, 200, 50, 900), 900);
+        check("容器拖动不改变建筑列表", pages.get(false) == 42 && pages.get(true) == 450);
+        check("内容缩短后夹紧", pages.set(true, pages.get(true), 50) == 50);
+        pages.reset();
+        check("切换任务两页复位", pages.get(false) == 0 && pages.get(true) == 0);
         check("内容不够长时不动", ScrollBar.scrollForDrag(0, 50, 200, 50, 0) == 0);
         check("向下拖到底就是最大偏移", ScrollBar.scrollForDrag(0, 200, 200, 50, 900) == 900);
         check("拖过头也夹在最大值", ScrollBar.scrollForDrag(800, 500, 200, 50, 900) == 900);
@@ -1750,7 +1791,7 @@ public final class VerifyMod {
             Class<?> guiBase = Class.forName("fi.dy.masa.malilib.gui.GuiBase", false,
                     VerifyMod.class.getClassLoader());
             check("GuiBase 有 initGui()", guiBase.getDeclaredMethod("initGui") != null);
-            boolean modern = "26.4".equals(SharedConstants.getCurrentVersion().id());
+            boolean modern = SharedConstants.getCurrentVersion().id().startsWith("26.4");
             Class<?> graphics = Class.forName("net.minecraft.client.gui.GuiGraphicsExtractor");
             Class<?>[] renderArgs = modern ? new Class<?>[]{graphics}
                     : new Class<?>[]{graphics, int.class, int.class, float.class};

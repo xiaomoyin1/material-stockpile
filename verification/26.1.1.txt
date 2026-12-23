@@ -1,0 +1,528 @@
+[PASS] selected 26.1.1 core
+[PASS] exactly one active core
+[PASS] universal mod detected
+[PASS] Level -> materialstockpile$inventoryChanged
+[PASS] Litematica main menu extends MaLiLib GuiBase
+[PASS] GuiBase -> materialstockpile$resetLayout
+[PASS] GuiBase -> materialstockpile$ensureButton
+[PASS] Menu widget list accessor transformed
+[PASS] GuiPlacementConfiguration -> materialstockpile$addBoardButton
+[PASS] StockpileScreen linked through the Fabric class loader
+[PASS] MultiplierScreen linked through the Fabric class loader
+[PASS] StockpileFileBrowserScreen linked through the Fabric class loader
+[PASS] StockpileHud linked through the Fabric class loader
+[PASS] overrides mouseClicked
+[PASS] overrides mouseDragged
+[PASS] overrides mouseReleased
+[PASS] overrides mouseScrolled
+[PASS] 3/8 stays unchecked with five carried
+[PASS] separate 100% / 37.5%
+[PASS] independent scroll offsets
+[PASS] drag fill up halfway
+[PASS] drag fill to end
+[PASS] fill tick threshold 3/8
+[PASS] fill tick threshold 7/8
+[PASS] fill tick threshold 8/8
+[PASS] fill tick threshold 12/8
+[PASS] fill tick threshold 3/8
+FABRIC MENU CHECK OK
+Member references checked: 3618, missing: 0
+[PASS] fabric.mod.json 已打进包里
+[PASS] mod id == material_stockpile
+[PASS] environment == *
+[PASS] version == 2.44.0
+[PASS] 主入口可加载: cn.materialstockpile.MaterialStockpile
+[PASS] 客户端入口可加载: cn.materialstockpile.client.MaterialStockpileClient
+[PASS] 依赖与当前 Minecraft 26.1.1 匹配
+[PASS] 依赖 fabric-networking-api-v1
+[PASS] 依赖 fabric-lifecycle-events-v1
+[PASS] 不强行依赖 litematica（服务端也要能跑）
+[PASS] 建议 litematica
+[PASS] 建议 malilib
+[PASS] 建议 fabric-rendering-v1
+[PASS] 登记了 mixin 配置
+[PASS] mixin 只在客户端加载
+[PASS] Minecraft 注册表 bootstrap
+[PASS] 测试用物品组件已手动绑定
+[PASS] 往返: 任务 id
+[PASS] 往返: 任务名
+[PASS] 往返: 文件名
+[PASS] 往返: 仓库坐标
+[PASS] 往返: 扫描进度
+[PASS] 往返: 条目数
+[PASS] 往返: 认领明细
+[PASS] 认领合计 = 50
+[PASS] 无人认领的缺口 = 10
+[PASS] 缺口 = 60
+[PASS] 需求总数 = 110
+[PASS] 进度 = 50/110
+[PASS] 只列缺口时只剩 1 项
+[PASS] 按缺口排序，石头在前
+[PASS] 稳定排序按需求从大到小（缺口小的石头仍在前）
+[PASS] 缺口排序会先列缺口大的玻璃
+[PASS] 只列缺口时收齐的行消失
+[PASS] 收集推进时行顺序不变（需求相同按 id）
+[PASS] 收齐的材料排到最后
+[PASS] 未收齐的按需求从大到小
+[PASS] 坏 JSON 退化成空板而不是崩溃
+[PASS] 空字符串退化成空板
+[PASS] 两份任务并存
+[PASS] ensureTask 幂等（同一 id 拿到同一份）
+[PASS] 空 id 会自动生成
+[PASS] 玩家选择生效
+[PASS] 没选过的人默认第一份
+[PASS] 目录里有两条
+[PASS] 目录概要带上需求总量
+[PASS] 目录概要进度为 0（还没清点）
+[PASS] 目录概要带文件名
+[PASS] 目录 JSON 往返保留文件名
+[PASS] 存档往返: 任务数
+[PASS] 存档往返: 材料需求
+[PASS] 存档往返: 任务名
+[PASS] 存档往返: 文件名
+[PASS] 存档往返: 玩家选择
+[PASS] 删除任务
+[PASS] 删掉后选择回落到剩下的任务
+[PASS] 老单任务存档迁移成一份任务
+[PASS] 迁移保留任务名
+[PASS] 迁移补上了 id
+[PASS] 迁移保留需求
+[PASS] 4096 种建筑材料与 4096 种填充物存档往返无裁剪
+[PASS] 单项需求被夹到上限
+[PASS] 设仓库区域成功
+[PASS] 设完 hasBox 为真
+[PASS] 设完记下维度
+[PASS] 设完坐标归一化
+[PASS] 设完清空旧清点结果
+[PASS] 设完抬版本号
+[PASS] 超过上限的框选被拒绝
+[PASS] 被拒绝时不置 hasBox
+[PASS] 坐标不完整被拒绝
+[PASS] null 坐标被拒绝
+[PASS] 老存档 hasBox=false 但有坐标时会修复
+[PASS] 快照带上扫描进度
+[PASS] 快照只包含任务里的材料
+[PASS] 快照里已存数量正确
+[PASS] 清点结果变化会抬版本号
+[PASS] 清点结果没变不抬版本号
+[PASS] 首次认领成功
+[PASS] 认领数字正确
+[PASS] 同时认领时服务端按库存拒绝超额
+[PASS] 仓库收齐后仍可撤销原认领
+[PASS] 别人可以继续认领
+[PASS] 合计 80
+[PASS] 超额被拒绝
+[PASS] 刚好填满可以
+[PASS] 合计正好等于需求
+[PASS] 已满时别人再加一个被拒绝
+[PASS] 调低自己的认领（不占别人额度）
+[PASS] 调低后合计 40
+[PASS] 撤销认领
+[PASS] 撤销后只剩 Steve
+[PASS] 任务里没有的物品不能认领
+[PASS] 空玩家名被拒绝
+[PASS] 认领会跟着存档保存
+[PASS] 认领一个已删除的物品会失败而不是留下脏数据
+[PASS] 倍数解析仅接受有效整数
+[PASS] 修改报文是指定任务的绝对倍数
+[PASS] 投影发送单份材料和初始倍数
+[PASS] 新任务应用投影的两倍，含填充物
+[PASS] 文件任务从单份调整到五份
+[PASS] 不同任务互不影响
+[PASS] 扫描一半时修改倍数不重置扫描
+[PASS] 扫描包含只存在于填充物表的嵌套物品
+[PASS] 2 倍改 3 倍不会叠乘，库存保持原数
+[PASS] 重复设置三倍不放大
+[PASS] 客户端详情同步倍数和两种目标量
+[PASS] QuickCraft 收集请求只取换算后的缺口
+[PASS] 按选中项认领不会超过实际缺口
+[PASS] 背包刷新基于原库存，不累加上一轮背包
+[PASS] 背包清空回到仓库库存
+[PASS] 背包抵扣两页缺口，不提前显示已齐
+[PASS] 两页都齐后整体进度才到 100%
+[PASS] 只认领填充物也能显示 HUD
+[PASS] 忽略的填充物不触发认领 HUD
+[PASS] 忽略填充物后面板仍能选中以取消忽略
+[PASS] 拒绝冲掉认领的降倍，所有数据不变
+[PASS] 无效倍率和超限倍率拒绝且原子回退
+[PASS] 降低倍数保留所有有效分工和仓库
+[PASS] 重新导入同一任务保留手动倍数
+[PASS] 存档恢复两个任务独立倍数
+[PASS] 目录同步倍率与总需求
+[PASS] 重新载入后降到一倍精确还原
+[PASS] 填充物样本不依赖认领持久化
+[PASS] 旧存档原量视为一份，未绑定仓库不变
+[PASS] 旧快照默认一倍
+[PASS] 拒绝无效选区后原坐标不变
+[PASS] 同一种库存只分配一次
+[PASS] 同物品两页共享一个仓库缺口
+[PASS] 背包同种物品只分配一次
+[PASS] 忽略建筑行后库存可供填充物使用
+[PASS] 单项上限可以精确达到
+[PASS] 仅填充物超限同样整体拒绝
+[PASS] 多轮改倍不积累误差
+[PASS] 石头 = 10(散装) + 27(潜影盒里)
+[PASS] 不在任务里的泥土被过滤
+[PASS] 潜影盒本体也计 1 个
+[PASS] 收纳袋内容也计数
+[PASS] 空箱子清点结果是空
+[PASS] 嵌套盒本体计 4 个
+[PASS] 超过深度上限的内容不再计数
+[PASS] 石头两条合并成 12012
+[PASS] 玻璃 640
+[PASS] 空条目被忽略（只有 3 种）
+[PASS] 倍数 2 生效
+[PASS] 倍数下限 1（传 0 不放大）
+[PASS] 任务报文带 op=task
+[PASS] 任务报文带任务 id
+[PASS] 任务报文带文件名
+[PASS] 任务报文含三种材料
+[PASS] 100 万格稀疏选区只枚举 49 个区块、读取 100 个容器
+[PASS] 只缓存选区内的位置，不统计上下层与边界外物品
+[PASS] 静止时不重新读容器
+[PASS] 同一容器 30 次标脏合并成一次，更新库存差额
+[PASS] 物品数量没变不重推
+[PASS] 新放容器及时纳入索引
+[PASS] 拆掉容器扣回原库存
+[PASS] 漏掉通知时，周期复核能纠正改动和移除
+[PASS] 负坐标选区按区块预算分帧，未完成不发布
+[PASS] 复核途中已扫位置被修改时优先重读
+[PASS] 容器仍在但只剩无关材料，旧数清除
+[PASS] 不同任务的索引互不影响
+[PASS] 改变选区时丢弃旧容器的缓存
+[PASS] 超大选区不触碰任何区块
+[PASS] 左上角坐标
+[PASS] 右上角坐标
+[PASS] 左下角坐标
+[PASS] 右下角坐标
+[PASS] 默认锚点是右下角
+[PASS] 旧配置里的未知锚点退回默认
+[PASS] 空值退回默认
+[PASS] 大小写不敏感
+[PASS] 上中坐标水平居中
+[PASS] 上中有中文名
+[PASS] 下中坐标水平居中
+[PASS] 下中有中文名
+[PASS] 面板里的 center 映射到下中
+[PASS] 锚点循环六次回到原点
+[PASS] 六种锚点都有中文名
+[PASS] 面板比屏幕大时不出现负坐标
+[PASS] 第三列第三行，紧邻打开原理图文件夹
+[PASS] 不依赖其他模组提供文件夹按钮
+[PASS] 仅需容纳三列，第一行保留原位
+[PASS] 沿用当前语言的实际按钮宽度
+[PASS] 目标被占只下移备货板
+[PASS] 避开跨行覆盖的控件
+[PASS] 窗口太窄时不越界
+[PASS] 窗口太矮时不越界
+[PASS] 无空位时保留快捷键
+[PASS] 无有效锚点时不遮挡其他控件
+[PASS] 取最后一段（正斜杠）
+[PASS] 取最后一段（反斜杠）
+[PASS] 没有目录时原样返回
+[PASS] 两侧空格被去掉
+[PASS] null 返回空串
+[PASS] 空白返回空串
+[PASS] 超长文件名中间省略
+[PASS] 超长文件名截断后长度不超标
+[PASS] 不超长时原样返回
+[PASS] null 文件名返回空串
+[PASS] sameText 忽略大小写和空格
+[PASS] sameText 对 null 返回 false
+[PASS] 短路径直接拼成 id
+[PASS] Windows 反斜杠被统一
+[PASS] 大小写不敏感（Windows 文件系统）
+[PASS] 开头的 ./ 被去掉
+[PASS] 开头的斜杠被去掉
+[PASS] 超长路径换成摘要
+[PASS] 摘要稳定（同一文件永远同一个 id）
+[PASS] 不同文件摘要不同
+[PASS] 服务端原样接受文件任务 id
+[PASS] file: 前缀不算空 id
+[PASS] displayName 去掉扩展名
+[PASS] displayName 对无扩展名原样返回
+[PASS] 空路径也能生成合法 id
+[PASS] 没人认领时 inline 为空
+[PASS] null 也不崩
+[PASS] HUD：自己认领了就显示「我 N」
+[PASS] HUD：别人认领的不显示
+[PASS] HUD：没人认领时为空
+[PASS] HUD：null 名单为空
+[PASS] HUD：null 玩家名为空
+[PASS] HUD：空玩家名为空
+[PASS] 一个人：名字 + 数量
+[PASS] 两个人用 · 分开
+[PASS] 限制 1 个人时收尾写等N人
+[PASS] 三个人全列出来
+[PASS] 只列两个人时提示还有几个人
+[PASS] 中文名字不会被截断成乱码
+[PASS] 合计认领数量
+[PASS] 合计对 null 返回 0
+[PASS] 明细行数等于认领人数
+[PASS] 明细行包含名字和数量
+[PASS] 没人认领时明细为空
+[PASS] 千分位格式化
+[PASS] 小数字不加分隔
+[PASS] 自己认领的两种材料被提到前面
+[PASS] 剩下两种保持原顺序
+[PASS] 总行数不变（只是重排）
+[PASS] 我没认领时顺序不动
+[PASS] 空名字时顺序不动
+[PASS] null 名字时顺序不动
+[PASS] 空列表不会崩
+[PASS] null 列表返回空
+[PASS] 统计我认领了几种材料
+[PASS] 别人认领的不算我的
+[PASS] 只看认领：只剩我认领的两项
+[PASS] 只看认领：保持原顺序
+[PASS] 只看认领：我一项都没认领时为空
+[PASS] 只看认领：空名字返回空
+[PASS] 只看认领：null 名字返回空
+[PASS] 只看认领：null 列表返回空
+[PASS] 一盒 = 27 格 × 64
+[PASS] 一盒 = 27 格 × 16（末影珍珠）
+[PASS] 一盒 = 27 格 × 1（工具）
+[PASS] 堆叠上限 0 也当 1 处理
+[PASS] 0 个不需要盒
+[PASS] 负数按 0
+[PASS] 1 个也要 1 盒
+[PASS] 刚好一盒还是 1 盒
+[PASS] 多一个就要 2 盒
+[PASS] 9000 个石头 = 6 盒（向上取整）
+[PASS] 堆叠 1 的物品按 27 一盒
+[PASS] 超大数量不溢出
+[PASS] 够一盒时显示「N 盒」
+[PASS] 满盒 + 组 + 个 拆开显示
+[PASS] 正好满盒不写余数
+[PASS] 只差几组时只写组
+[PASS] 只差几个时只写个
+[PASS] 差满盒 + 零头
+[PASS] 差满盒 + 整组
+[PASS] 0 个显示 0
+[PASS] 末影珍珠 500 个 = 1 盒 + 4 组 + 4 个
+[PASS] 堆叠 1 的工具直接按个算
+[PASS] 刚好一盒工具
+[PASS] 整组以下直接给个数
+[PASS] 不够一盒给组+个
+[PASS] 整盒只写盒
+[PASS] 整盒带余数最多两段
+[PASS] 不可堆叠物品按盒算
+[PASS] 0 就是 0
+[PASS] 单项可用额度 = 需求 - 别人认领
+[PASS] 没人认领时额度就是需求
+[PASS] 自己认领满时额度等于自己已认领
+[PASS] 批量 +100 只包含有变化的项
+[PASS] 批量 +100：石头 200→300
+[PASS] 批量 +100：玻璃 0→64（不足 100 直接到上限）
+[PASS] 认领全部缺口：石头到 700
+[PASS] 认领全部缺口：满额项不重复提交
+[PASS] 一键认领覆盖所有还缺的行
+[PASS] 一键认领按缺口算（已有 800 时只认 200 的缺）
+[PASS] 已收齐的行不再认领
+[PASS] 缺口全被别人认领后一键认领没有变化
+[PASS] 我已认领的部分不会被重复认领
+[PASS] 批量撤销只包含我认领过的项
+[PASS] 批量撤销不含我没认领的玻璃
+[PASS] 没选任何材料时计划为空
+[PASS] null 列表返回空计划
+[PASS] 非正数增量不产生变化
+[PASS] 别人认领时按别人的额度算
+[PASS] 批量认领被限制在 64 项
+[PASS] 框选 100~140 盖到第 0~2 行
+[PASS] 覆盖判断包含两端
+[PASS] 覆盖判断排除区间外
+[PASS] 拖出面板下方会夹到最后一行
+[PASS] 拖在列表上方算空
+[PASS] 滚动后行号跟着偏移
+[PASS] 从下往上拖结果一致
+[PASS] 空列表算空
+[PASS] 行高非法算空
+[PASS] 空区间 covers 为假
+[PASS] null 区间 covers 为假
+[PASS] 入库3/8，背包5，已认领5，仍缺5且不打勾
+[PASS] 建筑100%，填充37.5%
+[PASS] 缺一个也不四舍五入为100%
+[PASS] 目录分开同步
+[PASS] 8/8 才打勾
+[PASS] 取出一个取消勾
+[PASS] 填充忽略项排除
+[PASS] 容器拖动不改变建筑列表
+[PASS] 内容缩短后夹紧
+[PASS] 切换任务两页复位
+[PASS] 内容不够长时不动
+[PASS] 向下拖到底就是最大偏移
+[PASS] 拖过头也夹在最大值
+[PASS] 向上拖到头就是 0
+[PASS] 拖一半轨道滚一半内容
+[PASS] 从中间开始按位移累加
+[PASS] 滑块等于轨道时不除零
+[PASS] 初始没有忽略项
+[PASS] 可以忽略一项
+[PASS] 重复忽略不会重复生效
+[PASS] 忽略后种类数减一
+[PASS] 忽略后需求总数不算它
+[PASS] 忽略后缺口不算它
+[PASS] 忽略不在需求里的材料无效
+[PASS] 忽略空 id 无效
+[PASS] 快照带上忽略标记
+[PASS] 快照缺口跳过忽略项
+[PASS] 快照需求跳过忽略项
+[PASS] 可见行列表不含忽略项
+[PASS] 忽略列表能存档往返
+[PASS] 可以取消忽略
+[PASS] 取消后重新计入
+[PASS] 界面排序把忽略的排最后
+[PASS] 忽略报文带 op / on / items
+[PASS] 箱子里的材料被统计
+[PASS] dispenser 里的物品也统计
+[PASS] dropper 里的物品也统计
+[PASS] hopper 里的物品也统计
+[PASS] 装饰陶罐里的东西也统计
+[PASS] 讲台上的书也统计
+[PASS] 模组容器 inventory 里的东西也统计
+[PASS] 省略 count 的单个物品也算 1 个
+[PASS] 方块实体本身不会被当成物品
+[PASS] 新版平铺 Items 也能统计
+[PASS] 发射器本身没被算进去
+[PASS] 潜影盒物品里的东西（列表写法）也统计
+[PASS] 潜影盒本体算 1 个
+[PASS] 潜影盒里的东西也算
+[PASS] 老格式物品也能统计
+[PASS] 没有 Items 的方块实体不产生材料
+[PASS] 空数据不崩
+[PASS] 两套需求各自独立
+[PASS] 两套缺口各自独立
+[PASS] 建筑材料的认领成功
+[PASS] 填充物的认领成功
+[PASS] 两套认领互不影响
+[PASS] 填充物列表里认领不会串到建筑材料
+[PASS] 建筑材料超额仍会拒绝
+[PASS] 快照里有填充物行
+[PASS] 快照填充物带认领人
+[PASS] 建筑材料和填充物缺口分开
+[PASS] 填充物需求能存档往返
+[PASS] 填充物认领能存档往返
+[PASS] 填充物忽略独立
+[PASS] 忽略填充物不影响建筑材料
+[PASS] 任务报文里带 fill
+[PASS] 认领报文带 list=fill
+[PASS] 看板报文带 fill 行
+[PASS] 空潜影盒没有品种后缀
+[PASS] 空盒、木盒和石盒不重复抵扣
+[PASS] 装了木头的潜影盒带品种后缀
+[PASS] 木头的和石头的不是同一个键
+[PASS] 同内容同键
+[PASS] 品种键能取回基础物品
+[PASS] 品种键的基础 id 正确
+[PASS] NBT 统计也按品种键分开
+[PASS] 区块缺失时不访问方块且保留库存
+[PASS] 区块没加载时标记等待
+[PASS] 区块恢复后空仓库按实际库存更新
+[PASS] 无关区块卸载不影响缓存
+[PASS] 卸载清除索引但保留上轮统计
+[PASS] 重载后重新构建完整索引
+[PASS] 默认认为仓库已加载
+[PASS] 等待区块时快照标记未加载
+[PASS] 未加载标志会存档往返
+[PASS] 跨区块双箱左右两半各计一次
+[PASS] 模拟漏斗转移，两个位置一起结算，库存总数不变
+[PASS] 右半箱变化时只读右半
+[PASS] 只框半箱时不读取选区外方块
+[PASS] 中文语言文件已打包
+[PASS] 配置项的名字和说明都有翻译
+[PASS] 面板标题与分组有翻译
+[PASS] 倍数窗口继承 MaLiLib 的 GuiTextInputBase
+[PASS] 倍数窗口绑定备货板和任务快照
+[PASS] 配置面板继承 MaLiLib 的 GuiConfigsBase
+[PASS] 面板构造器接收父界面
+[PASS] 快捷键配置项存在
+[PASS] HUD 配置项数量 = 12
+[PASS] 中文存档名会被替换成安全字符
+[PASS] 普通服务器地址保持不变
+[PASS] null 用兜底名
+[PASS] 空白用兜底名
+[PASS] 超长名字会被截断并补哈希
+[PASS] 单机用存档名
+[PASS] 联机用服务器地址
+[PASS] 都没有时兜底
+[PASS] 单机优先于服务器地址
+[PASS] 默认打开面板键 = M,Z
+[PASS] 默认框选仓库键 = LEFT_SHIFT,C
+[PASS] 默认打开配置键 = M,X
+[PASS] 三个键位不能重复
+[PASS] 默认 HUD 贴右下角
+[PASS] 默认按潜影盒计
+[PASS] 默认 HUD 只看自己认领的
+[PASS] 默认把背包也算进已收集
+[PASS] 默认把容器填充物算进备货
+[PASS] 老默认 F9 升级成 M,Z
+[PASS] 上一版默认 M,C 也升级成 M,Z
+[PASS] 老默认 F8 升级成 左Shift+C
+[PASS] 玩家自定义的键不动
+[PASS] 空键位填成新默认
+[PASS] 键位展示好读
+[PASS] 只挑还缺的物品
+[PASS] 缺口数字正确
+[PASS] 有缺口时 hasDemand 为真
+[PASS] 全齐时 hasDemand 为假
+[PASS] 空板没有需求
+[PASS] null 也不崩
+[PASS] 单次最多喂 64 种材料
+[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 已打进包里
+[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 的 @Mixin 指向 com.yiyihehe.quickcraft.litematica.QuickLitematicaMaterialLists
+[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 hasVisibleMaterialLists @RETURN
+[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 getVisibleMaterialRequests @RETURN
+[PASS] QuickCraft mixin 配置已打进包里
+[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 已打进包里
+[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 的 @Mixin 指向 fi.dy.masa.malilib.gui.GuiBase
+[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 extractRenderState @HEAD
+[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 initGui @HEAD
+[PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 已打进包里
+[PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 的 @Mixin 指向 fi.dy.masa.litematica.gui.GuiPlacementConfiguration
+[PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 注入 initGui @RETURN
+[PASS] GuiBase 有 initGui()
+[PASS] GuiBase 的菜单渲染方法与当前版本匹配
+[PASS] HUD 实现了当前 Fabric 版本的绘制回调
+[PASS] StockpileScreen 使用对应版本的绘制方法
+[PASS] StockpileFileBrowserScreen 使用对应版本的绘制方法
+[PASS] MultiplierScreen 使用对应版本的绘制方法
+[PASS] GuiBase.buttons 包含菜单按钮
+[PASS] 主菜单访问器指向正确的按钮列表
+[PASS] 按钮动作回调的返回值与当前 MaLiLib 匹配
+[PASS] GuiBase 提供 addButton
+[PASS] GuiBase 提供 getScreenWidth
+[PASS] GuiBase 提供 getScreenHeight
+[PASS] ButtonBase 支持 getX
+[PASS] ButtonBase 支持 getY
+[PASS] ButtonBase 支持 getWidth
+[PASS] ButtonBase 支持 getHeight
+[PASS] GuiMainMenu 有 initGui()
+[PASS] GuiPlacementConfiguration 有 initGui()
+[PASS] placement 字段仍公开且是 SchematicPlacement
+[PASS] SchematicPlacement 有 getHashId()
+[PASS] mixin 插件类可加载
+[PASS] mixin 配置已打进包里
+[PASS] mixin 包名正确
+[PASS] mixin 插件已登记
+[PASS] 主菜单布局 mixin 挂在 client 列表
+[PASS] 投影配置菜单 mixin 挂在 client 列表
+[PASS] mixin 失败时不硬崩（required=false）
+[PASS] 上行报文 编码/解码 一致
+[PASS] 下行报文 编码/解码 一致
+[PASS] 空任务目录也能编成报文
+[PASS] 超大上行先拦截，不截断 JSON
+[PASS] 中文按实际 UTF-8 字节预算
+[PASS] 6000 种建筑材料和 6000 种填充物完整发送
+[PASS] 服务端解析不在第 512 项停止
+[PASS] 大清单可建立任务并调整倍数
+[PASS] 大清单存档重载保留倍数和两页末项
+[PASS] 超出原下行包大小的看板也完整往返
+[PASS] 跨分包的中文和四字节字符无损
+[PASS] 首包不能提前提交
+[PASS] 丢包或乱序不提交残缺任务
+[PASS] 中断的传输到期释放
+[PASS] 过期后拒绝孤立续包
+[PASS] 超出内存保护预算时不发送任何半包
+[PASS] 接收端先检查声明长度
+[PASS] 513 种不同注册物品可提交
+RESULT: 498 passed, 0 failed

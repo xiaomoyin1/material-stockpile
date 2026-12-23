@@ -58,7 +58,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
     private final SchematicPlacement placement;
 
     private int taskScroll;
-    private int itemScroll;
+    private final ScrollBar.Pages scrolls = new ScrollBar.Pages();
     // 材料列表滚动条的几何（绘制时记下来，鼠标拖动要用）
     private boolean scrollDragging;
     private int scrollDragStartY;
@@ -70,7 +70,6 @@ public final class StockpileScreen extends GuiCompat.Panel {
     private final java.util.LinkedHashSet<String> selectedFill = new java.util.LinkedHashSet<>();
     /** 右侧面板：false = 建筑材料，true = 容器填充物。 */
     private boolean containerView;
-    private int containerScroll;
     private ButtonGeneric containerButton;
     /** 服务端下发的填充物样本 → 物品栈（画带内容物的潜影盒图标）。 */
     private java.util.Map<String, ItemStack> fillIcons = java.util.Map.of();
@@ -311,8 +310,9 @@ public final class StockpileScreen extends GuiCompat.Panel {
         this.containerView = !this.containerView;
         this.selectedItems.clear();
         this.selectedFill.clear();
-        this.itemScroll = 0;
-        this.containerScroll = 0;
+        this.scrollDragging = false;
+        this.bandSelecting = false;
+        this.barHeight = 0;
         if (this.containerButton != null) {
             this.containerButton.setDisplayString(this.containerButtonLabel());
         }
@@ -603,9 +603,9 @@ public final class StockpileScreen extends GuiCompat.Panel {
         this.line(ctx, font, left, y, "仓库：" + box, board.hasBox ? COLOR_TEXT : COLOR_MUTED);
         y += INFO_LINE_HEIGHT;
 
-        String progress = String.format("建筑：%s　已存 %s / 需要 %s　还缺 %s%s",
+        String progress = String.format("建筑：%s　已备 %s / 需要 %s　还缺 %s%s",
                 ItemIds.formatPercent(board.progress()),
-                ItemIds.count(board.totalStored()),
+                ItemIds.count(board.totalNeed() - board.totalMissing()),
                 ItemIds.count(board.totalNeed()),
                 ItemIds.count(board.totalMissing()),
                 board.isEmpty() ? "" : (board.scanPercent < 100 ? "　（清点中 " + board.scanPercent + "%）" : ""));
@@ -614,8 +614,9 @@ public final class StockpileScreen extends GuiCompat.Panel {
 
         // 填充物是另一套：单独显示自己的缺口，不掺进上面的建筑材料进度
         if (!board.fillRows.isEmpty()) {
-            String fillLine = String.format("填充物：%d 种　需要 %s　还缺 %s",
-                    board.fillVisibleRows().size(),
+            String fillLine = String.format("填充：%s　已存 %s / 需要 %s　还缺 %s",
+                    ItemIds.formatPercent(board.fillProgress()),
+                    ItemIds.count(board.fillTotalNeed() - board.fillTotalMissing()),
                     ItemIds.count(board.fillTotalNeed()),
                     ItemIds.count(board.fillTotalMissing()));
             this.line(ctx, font, left, y, fillLine,
@@ -694,15 +695,22 @@ public final class StockpileScreen extends GuiCompat.Panel {
                 }
                 String label = task.name() == null || task.name().isBlank() ? "未命名" : task.name();
                 if (task.multiplier() > 1) label = "×" + task.multiplier() + " " + label;
-                String pct = ItemIds.formatPercent(task.progress());
+                String pct = "建 " + ItemIds.formatPercent(task.buildProgress());
                 int pctWidth = font.width(pct);
                 ctx.drawString(font, font.plainSubstrByWidth(label, width - 12 - pctWidth),
                         x + 5, rowY + 2, selected ? COLOR_TEXT : COLOR_MUTED, false);
                 ctx.drawString(font, pct, x + width - 4 - pctWidth, rowY + 2,
-                        task.missing() <= 0L ? COLOR_GOOD : COLOR_MUTED, false);
+                        task.missing() == task.fillMissing() ? COLOR_GOOD : COLOR_MUTED, false);
                 String taskFile = task.fileName();
+                int fileWidth = width - 10;
+                if (task.fillNeed() > 0) {
+                    String fill = "填 " + ItemIds.formatPercent(task.fillProgress());
+                    fileWidth -= font.width(fill) + 4;
+                    ctx.drawString(font, fill, x + width - 4 - font.width(fill), rowY + 12,
+                            task.fillMissing() == 0 ? COLOR_GOOD : COLOR_MUTED, false);
+                }
                 if (taskFile != null && !taskFile.isBlank()) {
-                    ctx.drawString(font, font.plainSubstrByWidth(taskFile, width - 10),
+                    ctx.drawString(font, font.plainSubstrByWidth(taskFile, Math.max(0, fileWidth)),
                             x + 5, rowY + 12, COLOR_CLAIM, false);
                 }
             }
@@ -718,6 +726,8 @@ public final class StockpileScreen extends GuiCompat.Panel {
 
         List<Board.Row> rows = this.currentRows();
         if (rows.isEmpty()) {
+            this.barHeight = 0;
+            this.scrollDragging = false;
             this.line(ctx, font, x + 5, y + 6,
                     this.containerView
                             ? "这份任务还没有容器填充物"
@@ -730,16 +740,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
 
         int area = height - 4;
         int contentHeight = rows.size() * ITEM_ROW_HEIGHT;
-        int scroll;
-        if (this.containerView) {
-            this.containerScroll = Math.max(0,
-                    Math.min(this.containerScroll, Math.max(0, contentHeight - area)));
-            scroll = this.containerScroll;
-        } else {
-            this.itemScroll = Math.max(0, Math.min(this.itemScroll, Math.max(0, contentHeight - area)));
-            scroll = this.itemScroll;
-        }
-
+        int scroll = this.scrolls.set(this.containerView, this.scrolls.get(this.containerView), contentHeight - area);
         String mine = this.myName();
         Board.Row hovered = null;
         // 正在框选时，先把「会被框到」的行标出来
@@ -788,14 +789,15 @@ public final class StockpileScreen extends GuiCompat.Panel {
         }
 
         if (contentHeight > area) {
-            int barHeight = Math.max(12, area * area / contentHeight);
-            int barY = y + (int) ((long) (area - barHeight) * scroll
-                    / Math.max(1, contentHeight - area));            this.barLeft = x + width - 6;
+            int barHeight = Math.min(area, Math.max(12, area * area / contentHeight));
+            int barY = y + 2 + (int) ((long) (area - barHeight) * scroll
+                    / Math.max(1, contentHeight - area));
+            this.barLeft = x + width - 6;
             this.barRight = x + width - 1;
             this.barTop = barY;
             this.barHeight = barHeight;
-            this.trackTop = y + 1;
-            this.trackHeight = area - 1;
+            this.trackTop = y + 2;
+            this.trackHeight = area;
             this.scrollRange = Math.max(0, contentHeight - area);
             ctx.fill(this.barLeft, this.barTop, this.barRight, this.barTop + this.barHeight, 0xFFAAAAAA);
         } else {
@@ -945,6 +947,9 @@ public final class StockpileScreen extends GuiCompat.Panel {
     private void drawItemTooltip(GuiContext ctx, int mouseX, int mouseY, Board.Row row) {
         List<String> lines = new ArrayList<>();
         lines.add(ItemIds.displayName(row.id()));
+        if (this.containerView && BoardCache.carried(row.id()) > 0) {
+            lines.add("随身 " + ItemIds.count(BoardCache.carried(row.id())) + "（入库后计入填充进度）");
+        }
         int factor = BoardCache.board().multiplier;
         if (factor > 1) lines.add("单份 " + ItemIds.count(row.need() / factor) + " × " + factor);
         lines.add(String.format("需求 %s　已存 %s　还缺 %s",
@@ -1005,7 +1010,12 @@ public final class StockpileScreen extends GuiCompat.Panel {
                 && my >= this.trackTop && my <= this.trackTop + this.trackHeight) {
             this.scrollDragging = true;
             this.scrollDragStartY = my;
-            this.scrollDragStartScroll = this.itemScroll;
+            if (my < this.barTop || my >= this.barTop + this.barHeight) {
+                this.scrolls.set(this.containerView, ScrollBar.scrollForDrag(0,
+                        my - this.trackTop - this.barHeight / 2, this.trackHeight, this.barHeight, this.scrollRange),
+                        this.scrollRange);
+            }
+            this.scrollDragStartScroll = this.scrolls.get(this.containerView);
             return true;
         }
         int itemX = this.itemPanelLeft();
@@ -1027,9 +1037,9 @@ public final class StockpileScreen extends GuiCompat.Panel {
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
         if (this.scrollDragging) {
-            this.itemScroll = ScrollBar.scrollForDrag(this.scrollDragStartScroll,
+            this.scrolls.set(this.containerView, ScrollBar.scrollForDrag(this.scrollDragStartScroll,
                     (int) event.y() - this.scrollDragStartY, this.trackHeight,
-                    this.barHeight, this.scrollRange);
+                    this.barHeight, this.scrollRange), this.scrollRange);
             return true;
         }
         if (this.bandSelecting) {
@@ -1056,9 +1066,9 @@ public final class StockpileScreen extends GuiCompat.Panel {
     /** 框选落地：把拖拽盖住的行都加进选择（已经在里面的不重复加）。 */
     private void applyBandSelection() {
         List<Board.Row> rows = this.currentRows();
-        int scroll = this.containerView ? this.containerScroll : this.itemScroll;
+        int scroll = this.scrolls.get(this.containerView);
         int[] range = RowBand.range(this.bandStartY, this.bandCurrentY,
-                this.panelTop() + (this.containerView ? 12 : 0), scroll,
+                this.panelTop(), scroll,
                 ITEM_ROW_HEIGHT, rows.size());
         java.util.LinkedHashSet<String> selection = this.selection();
         String mode = this.modeName();
@@ -1097,14 +1107,15 @@ public final class StockpileScreen extends GuiCompat.Panel {
         if (summary.id() != null && !summary.id().equals(BoardCache.selectedId())) {
             BoardCache.select(summary.id());
             this.selectedItems.clear();
-            this.itemScroll = 0;
+            this.scrolls.reset();
+            this.barHeight = 0;
             this.status = "已切换到「" + (summary.name().isBlank() ? "未命名" : summary.name()) + "」";
         }
     }
 
     private void clickItem(int relativeY) {
         List<Board.Row> rows = this.currentRows();
-        int scroll = this.containerView ? this.containerScroll : this.itemScroll;
+        int scroll = this.scrolls.get(this.containerView);
         int index = (relativeY - 2 + scroll) / ITEM_ROW_HEIGHT;
         if (index < 0 || index >= rows.size()) {
             return;
@@ -1137,12 +1148,8 @@ public final class StockpileScreen extends GuiCompat.Panel {
             this.taskScroll = Math.max(0, this.taskScroll - (int) Math.round(scrollY * TASK_ROW_HEIGHT * 2));
         } else if (mouseX >= this.itemPanelLeft()
                 && mouseX <= this.itemPanelLeft() + this.itemPanelWidth()) {
-            if (this.containerView) {
-                this.containerScroll = Math.max(0, this.containerScroll
-                        - (int) Math.round(scrollY * ITEM_ROW_HEIGHT * 2));
-            } else {
-                this.itemScroll = Math.max(0, this.itemScroll - (int) Math.round(scrollY * ITEM_ROW_HEIGHT * 2));
-            }
+            this.scrolls.set(this.containerView, this.scrolls.get(this.containerView)
+                    - (int) Math.round(scrollY * ITEM_ROW_HEIGHT * 2), this.barHeight > 0 ? this.scrollRange : 0);
         } else {
             return false;
         }

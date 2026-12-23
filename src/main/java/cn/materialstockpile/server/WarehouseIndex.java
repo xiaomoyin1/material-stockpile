@@ -43,6 +43,7 @@ public final class WarehouseIndex {
 
     private int[] box;
     private int firstX, firstZ, width, chunks, cursor, cooldown;
+    private final Set<String> exact = new HashSet<>();
     private final Set<String> filter = new HashSet<>();
     private final LinkedHashSet<BlockPos> changed = new LinkedHashSet<>();
     private final ArrayDeque<BlockPos> pending = new ArrayDeque<>();
@@ -53,6 +54,7 @@ public final class WarehouseIndex {
     public void reset() {
         box = null;
         filter.clear();
+        exact.clear();
         restart();
         waitingForChunk = false;
     }
@@ -74,6 +76,7 @@ public final class WarehouseIndex {
         chunks = width * ((box[5] >> 4) - firstZ + 1);
         filter.addAll(task.required.keySet());
         filter.addAll(task.fillRequired.keySet());
+        exact.addAll(task.fillRequired.keySet());
     }
 
     private boolean contains(BlockPos pos) {
@@ -106,7 +109,7 @@ public final class WarehouseIndex {
     private Map<String, Integer> count(Container container) {
         if (container == null) return null;
         Map<String, Integer> result = new HashMap<>();
-        ContainerCounter.countContainer(container, result, filter);
+        ContainerCounter.countContainer(container, result, filter, exact);
         return result.isEmpty() ? Map.of() : result;
     }
 

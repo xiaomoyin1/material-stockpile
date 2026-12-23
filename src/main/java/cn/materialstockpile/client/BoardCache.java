@@ -46,7 +46,7 @@ public final class BoardCache {
                 warehouse = parsed;
                 warehouseTargets = targets;
                 lastCarried = ClientConfig.get().countCarried && !parsed.isEmpty() ? carriedCounts() : java.util.Map.of();
-                board = parsed.withCarried(lastCarried);
+                board = parsed.displayWithCarried(lastCarried);
                 selectedId = parsed.id == null ? "" : parsed.id;
             }
             receivedAtMillis = System.currentTimeMillis();
@@ -64,7 +64,7 @@ public final class BoardCache {
         var counts = enabled ? carriedCounts() : java.util.Map.<String, Integer>of();
         if (!lastCarried.equals(counts)) {
             lastCarried = counts;
-            board = warehouse.withCarried(counts);
+            board = warehouse.displayWithCarried(counts);
         }
     }
 
@@ -94,6 +94,10 @@ public final class BoardCache {
 
     static java.util.Map<String, Integer> warehouseTargets() {
         return warehouseTargets;
+    }
+
+    static int carried(String id) {
+        return lastCarried.getOrDefault(id, 0);
     }
 
     public static TaskList tasks() {

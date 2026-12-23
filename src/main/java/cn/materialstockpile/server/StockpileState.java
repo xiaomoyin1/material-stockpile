@@ -105,11 +105,13 @@ public final class StockpileState {
             for (Map<String, Integer> byPlayer : task.fillClaims.values()) {
                 players.addAll(byPlayer.keySet());
             }
+            long fillNeed = task.requiredTotal(TaskData.LIST_FILL);
+            long fillMissing = task.missingTotal(TaskData.LIST_FILL);
             list.tasks.add(new TaskList.Summary(
                     task.id, task.name, task.fileName, task.editor, task.requiredCount(),
-                    task.requiredTotal() + task.requiredTotal(TaskData.LIST_FILL),
-                    task.missingTotal() + task.missingTotal(TaskData.LIST_FILL),
-                    players.size(), task.hasBox, task.multiplier()));
+                    task.requiredTotal() + fillNeed,
+                    task.missingTotal() + fillMissing,
+                    players.size(), task.hasBox, task.multiplier(), fillNeed, fillMissing));
         }
         return list;
     }

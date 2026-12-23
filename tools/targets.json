@@ -1,0 +1,268 @@
+{
+  "26.1": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~26.1-",
+      "java": ">=25",
+      "fabric-networking-api-v1": ">=6.3.0",
+      "fabric-lifecycle-events-v1": ">=4.0.0"
+    },
+    "suggests": {
+      "litematica": ">=0.27.14",
+      "malilib": ">=0.28.12",
+      "fabric-rendering-v1": ">=23.3.1"
+    }
+  },
+  "26.1.1": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~26.1.1-",
+      "java": ">=25",
+      "fabric-networking-api-v1": ">=6.3.0",
+      "fabric-lifecycle-events-v1": ">=4.0.0"
+    },
+    "suggests": {
+      "litematica": ">=0.27.14",
+      "malilib": ">=0.28.12",
+      "fabric-rendering-v1": ">=23.3.1"
+    }
+  },
+  "26.1.2": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~26.1.2-",
+      "java": ">=25",
+      "fabric-networking-api-v1": ">=6.3.0",
+      "fabric-lifecycle-events-v1": ">=4.0.0"
+    },
+    "suggests": {
+      "litematica": ">=0.27.14",
+      "malilib": ">=0.28.12",
+      "fabric-rendering-v1": ">=23.3.1"
+    }
+  },
+  "26.2": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~26.2-",
+      "java": ">=25",
+      "fabric-networking-api-v1": ">=6.3.0",
+      "fabric-lifecycle-events-v1": ">=4.0.0"
+    },
+    "suggests": {
+      "litematica": ">=0.28.3",
+      "malilib": ">=0.29.2",
+      "fabric-rendering-v1": ">=25.0.0"
+    }
+  },
+  "26.3": {
+    "depends": {
+      "fabricloader": ">=0.19.3",
+      "minecraft": "~26.3-",
+      "java": ">=25",
+      "fabric-networking-api-v1": ">=6.3.0",
+      "fabric-lifecycle-events-v1": ">=4.0.0"
+    },
+    "suggests": {
+      "litematica": ">=0.29.1",
+      "malilib": ">=0.30.2",
+      "fabric-rendering-v1": ">=27.3.2"
+    }
+  },
+  "26.4": {
+    "depends": {
+      "fabricloader": ">=0.20.0",
+      "minecraft": "~26.4-",
+      "java": ">=25",
+      "fabric-networking-api-v1": ">=6.3.0",
+      "fabric-lifecycle-events-v1": ">=4.0.0"
+    },
+    "suggests": {
+      "litematica": ">=0.30.0",
+      "malilib": ">=0.31.0",
+      "fabric-rendering-v1": ">=30.0.3"
+    }
+  },
+  "26.4.1": {
+    "depends": {
+      "fabricloader": ">=0.20.0",
+      "minecraft": "~26.4.1-",
+      "java": ">=25",
+      "fabric-networking-api-v1": ">=6.3.0",
+      "fabric-lifecycle-events-v1": ">=4.0.0"
+    },
+    "suggests": {
+      "litematica": ">=0.30.0",
+      "malilib": ">=0.31.0",
+      "fabric-rendering-v1": ">=30.0.3"
+    }
+  },
+  "1.21": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.1": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.1-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.2": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.2-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.3": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.3-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.4": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.4-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.5": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.5-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.6": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.6-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.7": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.7-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.8": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.8-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.9": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.9-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.10": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.10-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  },
+  "1.21.11": {
+    "depends": {
+      "fabricloader": ">=0.18.0",
+      "minecraft": "~1.21.11-",
+      "java": ">=21",
+      "fabric-networking-api-v1": "*",
+      "fabric-lifecycle-events-v1": "*"
+    },
+    "suggests": {
+      "litematica": "*",
+      "malilib": "*",
+      "fabric-rendering-v1": "*"
+    }
+  }
+}

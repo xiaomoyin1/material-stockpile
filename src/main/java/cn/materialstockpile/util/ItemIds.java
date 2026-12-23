@@ -66,6 +66,10 @@ public final class ItemIds {
     }
 
     public static String formatPercent(double progress) {
-        return String.format(Locale.ROOT, "%.0f%%", progress * 100.0);
+        if (progress >= 1) return "100%";
+        if (!(progress > 0)) return "0%";
+        long tenths = Math.min(999, Math.round(progress * 1000));
+        if (tenths == 0) return "<0.1%";
+        return tenths % 10 == 0 ? (tenths / 10) + "%" : (tenths / 10) + "." + (tenths % 10) + "%";
     }
 }

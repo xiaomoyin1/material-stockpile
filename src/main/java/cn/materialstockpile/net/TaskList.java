@@ -17,7 +17,16 @@ public final class TaskList {
 
     /** 一份任务的概要。 */
     public record Summary(String id, String name, String fileName, String editor, int items,
-                          long need, long missing, int players, boolean hasBox, int multiplier) {
+                          long need, long missing, int players, boolean hasBox, int multiplier, long fillNeed, long fillMissing) {
+        public double buildProgress() {
+            long build = need - fillNeed;
+            return build <= 0 ? 1.0 : (double) (build - (missing - fillMissing)) / build;
+        }
+
+        public double fillProgress() {
+            return fillNeed <= 0 ? 1.0 : (double) (fillNeed - fillMissing) / fillNeed;
+        }
+
         public double progress() {
             if (this.need <= 0L) {
                 return 1.0;
@@ -56,6 +65,8 @@ public final class TaskList {
             entry.addProperty("multiplier", summary.multiplier());
             entry.addProperty("need", summary.need());
             entry.addProperty("missing", summary.missing());
+            entry.addProperty("fillNeed", summary.fillNeed());
+            entry.addProperty("fillMissing", summary.fillMissing());
             entry.addProperty("players", summary.players());
             entry.addProperty("hasBox", summary.hasBox());
             array.add(entry);
@@ -93,7 +104,7 @@ public final class TaskList {
                         num(entry, "missing"),
                         (int) num(entry, "players"),
                         entry.has("hasBox") && entry.get("hasBox").getAsBoolean(),
-                        Math.max(1, (int) num(entry, "multiplier"))));
+                        Math.max(1, (int) num(entry, "multiplier")), num(entry, "fillNeed"), num(entry, "fillMissing")));
             }
         } catch (Throwable ignored) {
             // 坏报文当空目录

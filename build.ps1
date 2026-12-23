@@ -131,15 +131,17 @@ try {
 }
 switch ($mcVersion) {
     '26.1'   { $sourceSet = 'mc2612' }
+    '26.1.1' { $sourceSet = 'mc2612' }
     '26.1.2' { $sourceSet = 'mc2612' }
     '26.2'   { $sourceSet = 'mc262' }
     '26.3'   { $sourceSet = 'mc262' }
+    '26.4.1' { $sourceSet = 'mc262' }
     '26.4'   { $sourceSet = 'mc262' }
     default  { throw "Unsupported Minecraft version: $mcVersion" }
 }
 
 # The 26.1.2-labelled dependencies also declare support for Minecraft 26.1.
-$modVersion = if ($mcVersion -eq '26.1') { '26.1*' } else { $mcVersion }
+$modVersion = if ($mcVersion -in @('26.1','26.1.1')) { '26.1*' } else { $mcVersion }
 $litematicaJar = Find-ModJar "*litematica-fabric-$modVersion-*.jar"
 $malilibJar = Find-ModJar "*malilib-fabric-$modVersion-*.jar"
 $fabricApiJar = Find-ModJar "*fabric-api-*+$modVersion.jar"
@@ -194,7 +196,7 @@ $jarPath = Join-Path $buildDir $jarName
 if (Test-Path $classesDir) { Remove-Item $classesDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $classesDir | Out-Null
 
-$guiSet = if ($mcVersion -eq '26.4') { 'gui264' } else { 'gui261to263' }
+$guiSet = if ($mcVersion -in @('26.4','26.4.1')) { 'gui264' } else { 'gui261to263' }
 $roots = @((Join-Path $projectRoot 'src\main\java'),
     (Join-Path $projectRoot "src\$sourceSet\java"),
     (Join-Path $projectRoot "src\$guiSet\java"))
@@ -225,7 +227,7 @@ if ($mcVersion -ne '26.2') {
         $mod.suggests.litematica = '>=0.29.1'
         $mod.suggests.malilib = '>=0.30.2'
         $mod.suggests.'fabric-rendering-v1' = '>=27.3.2'
-    } elseif ($mcVersion -eq '26.4') {
+    } elseif ($mcVersion -in @('26.4','26.4.1')) {
         $mod.depends.fabricloader = '>=0.20.0'
         $mod.suggests.litematica = '>=0.30.0'
         $mod.suggests.malilib = '>=0.31.0'

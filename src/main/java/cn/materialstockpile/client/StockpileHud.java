@@ -223,8 +223,11 @@ public final class StockpileHud implements GuiCompat.Hud {
             contentWidth = Math.max(contentWidth, font.width(FILL_TITLE) + 4);
         }
 
+        boolean hasFill = board.fillTotalNeed() > 0;
+        int gap = 6;
+        if (hasFill) contentWidth = Math.max(contentWidth, 2 * font.width("建筑 99.9%") + gap);
         int width = contentWidth + pad * 2;
-        int headerHeight = 12 + (config.hudShowBar ? 6 : 0);
+        int headerHeight = 14 + 11 + (config.hudShowBar ? 6 : 0);
         int bodyRows = complete
                 ? 1
                 : shown + (shownFill > 0 ? shownFill + 1 : 0);
@@ -258,18 +261,10 @@ public final class StockpileHud implements GuiCompat.Hud {
         }
         ctx.drawString(font, right, x + width - pad - font.width(right), y + 3, rightColor, false);
 
-        if (config.hudShowBar) {
-            int barX = x + pad;
-            int barY = y + 13;
-            int barWidth = width - pad * 2;
-            double progress = board.combinedProgress();
-            ctx.fill(barX, barY, barX + barWidth, barY + 3, COLOR_BAR_BG);
-            int filled = (int) Math.round(barWidth * progress);
-            if (filled > 0) {
-                ctx.fill(barX, barY, barX + Math.min(filled, barWidth), barY + 3,
-                        complete ? COLOR_GOOD : COLOR_BAR_FG);
-            }
-        }
+        int part = hasFill ? (contentWidth - gap) / 2 : contentWidth;
+        drawProgress(ctx, font, x + pad, y + 14, part, "建筑", board.progress(), config.hudShowBar);
+        if (hasFill) drawProgress(ctx, font, x + pad + part + gap, y + 14, part,
+                "填充", board.fillProgress(), config.hudShowBar);
 
         int rowY = y + headerHeight;
         if (complete) {
@@ -405,5 +400,15 @@ public final class StockpileHud implements GuiCompat.Hud {
             Item item = ItemIds.item(key);
             return item == null ? ItemStack.EMPTY : new ItemStack(item);
         });
+    }
+    private static void drawProgress(GuiContext ctx, Font font, int x, int y, int width,
+                                     String label, double progress, boolean bar) {
+        int color = progress >= 1 ? COLOR_GOOD : COLOR_BAR_FG;
+        ctx.drawString(font, label + " " + ItemIds.formatPercent(progress), x, y, color, false);
+        if (bar) {
+            ctx.fill(x, y + 10, x + width, y + 13, COLOR_BAR_BG);
+            int filled = (int) (width * progress);
+            if (filled > 0) ctx.fill(x, y + 10, x + filled, y + 13, color);
+        }
     }
 }

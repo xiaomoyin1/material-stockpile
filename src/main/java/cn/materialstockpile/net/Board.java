@@ -151,7 +151,7 @@ public final class Board {
     }
 
     public boolean isEmpty() {
-        return this.rows.isEmpty();
+        return this.rows.isEmpty() && this.fillRows.isEmpty();
     }
 
     /** 忽略的材料不计入合计。 */
@@ -196,7 +196,12 @@ public final class Board {
         return !isEmpty() && totalMissing() == 0 && fillTotalMissing() == 0;
     }
 
-    /** HUD 和任务目录显示两页总进度，面板仍分别列出各页需求。 */
+    public double fillProgress() {
+        long need = fillTotalNeed();
+        return need == 0 ? 1.0 : (double) (need - fillTotalMissing()) / need;
+    }
+
+    /** 保留合计供旧接口使用。界面各自展示两类进度。 */
     public double combinedProgress() {
         long total = totalNeed() + fillTotalNeed();
         return total == 0 ? 1.0 : 1.0 - (double) (totalMissing() + fillTotalMissing()) / total;
@@ -224,8 +229,17 @@ public final class Board {
         return list;
     }
 
+    /** 容器行的勾、进度、认领缺口只认入库快照。背包只预览建筑材料。 */
+    public Board displayWithCarried(Map<String, Integer> counts) {
+        return withCarried(counts, false);
+    }
+
     /** 背包发生变化时，在原始仓库快照的基础上重新合并。 */
     public Board withCarried(Map<String, Integer> counts) {
+        return withCarried(counts, true);
+    }
+
+    private Board withCarried(Map<String, Integer> counts, boolean includeFill) {
         // Row 是不可变的。共享旧行，只有带额外数量的行才新建，绝不把背包写回仓库快照。
         if (counts.isEmpty()) return this;
         Board view = new Board();
@@ -244,7 +258,7 @@ public final class Board {
         view.fillSamples.putAll(fillSamples);
         view.rows.addAll(rows);
         view.fillRows.addAll(fillRows);
-        view.addStored(counts);
+        view.addStored(counts, includeFill);
         return view;
     }
 
@@ -254,6 +268,10 @@ public final class Board {
      * <p>{@code extra} 是 物品 id -> 数量；不在板子上的物品会被忽略。
      */
     public void addStored(Map<String, Integer> extra) {
+        addStored(extra, true);
+    }
+
+    private void addStored(Map<String, Integer> extra, boolean includeFill) {
         if (extra == null || extra.isEmpty()) return;
         java.util.Set<String> fillIds = new java.util.HashSet<>();
         for (Row row : this.fillRows) {
@@ -268,6 +286,7 @@ public final class Board {
             left.put(row.id(), count - add);
             return withExtra(row, add);
         });
+        if (!includeFill) return;
         this.fillRows.replaceAll(row -> isFillIgnored(row.id()) ? row
                 : withExtra(row, left.getOrDefault(row.id(), 0)));
     }

@@ -1,0 +1,29 @@
+[PASS] selected 1.21.4 core
+[PASS] exactly one active core
+[PASS] universal mod detected
+[PASS] class_1937 -> materialstockpile$inventoryChanged
+[PASS] Litematica main menu extends MaLiLib GuiBase
+[PASS] GuiBase -> materialstockpile$resetLayout
+[PASS] GuiBase -> materialstockpile$ensureButton
+[PASS] Menu widget list accessor transformed
+[PASS] GuiPlacementConfiguration -> materialstockpile$addBoardButton
+[PASS] StockpileScreen linked through the Fabric class loader
+[PASS] MultiplierScreen linked through the Fabric class loader
+[PASS] StockpileFileBrowserScreen linked through the Fabric class loader
+[PASS] StockpileHud linked through the Fabric class loader
+[PASS] overrides method_25402
+[PASS] overrides method_25403
+[PASS] overrides method_25406
+[PASS] overrides method_25401
+[PASS] 3/8 stays unchecked with five carried
+[PASS] separate 100% / 37.5%
+[PASS] independent scroll offsets
+[PASS] drag fill up halfway
+[PASS] drag fill to end
+[PASS] fill tick threshold 3/8
+[PASS] fill tick threshold 7/8
+[PASS] fill tick threshold 8/8
+[PASS] fill tick threshold 12/8
+[PASS] fill tick threshold 3/8
+FABRIC MENU CHECK OK
+Member references checked: 3615, missing: 0
