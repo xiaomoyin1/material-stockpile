@@ -2,6 +2,7 @@ package cn.materialstockpile.server;
 
 import cn.materialstockpile.MaterialStockpile;
 import cn.materialstockpile.net.ClientOps;
+import cn.materialstockpile.net.ListBatches;
 import cn.materialstockpile.net.Payloads;
 import cn.materialstockpile.net.MessageParts;
 import cn.materialstockpile.util.ItemIds;
@@ -35,14 +36,14 @@ public final class StockpileServer {
     private static final StockpileState STATE = new StockpileState();
     /** 扫描结果变化的重推节流。 */
     private static final long BROADCAST_THROTTLE_MILLIS = 500L;
-    /** 一次批量认领最多处理多少项（报文限制 + 防炸服）。 */
-    private static final int MAX_CLAIM_BATCH = 64;
 
     private static MinecraftServer server;
     private static MinecraftServer currentServer;
     private static long lastBroadcastMillis;
     private static int ticks;
     private static final Map<java.util.UUID, MessageParts.Receiver> incoming = new HashMap<>();
+
+    private static final Map<java.util.UUID, MessageParts.Receiver> incomingLists = new HashMap<>();
 
     private StockpileServer() {
     }
@@ -52,9 +53,13 @@ public final class StockpileServer {
                 (message, context) -> context.server().execute(() -> handle(message.json(), context.player())));
 
         ServerPlayNetworking.registerGlobalReceiver(Payloads.TASK_PART,
-                (message, context) -> context.server().execute(() -> receivePart(message.part(), context.player())));
-        ServerPlayConnectionEvents.DISCONNECT.register(
-                (handler, srv) -> srv.execute(() -> incoming.remove(handler.player.getUUID())));
+                (message, context) -> context.server().execute(() -> receivePart(message.part(), context.player(), false)));
+        ServerPlayNetworking.registerGlobalReceiver(Payloads.LIST_PART,
+                (message, context) -> context.server().execute(() -> receivePart(message.part(), context.player(), true)));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, srv) -> srv.execute(() -> {
+            incoming.remove(handler.player.getUUID());
+            incomingLists.remove(handler.player.getUUID());
+        }));
         StockpileScanner.registerEvents();
         ServerPlayConnectionEvents.JOIN.register(
                 (handler, sender, srv) -> srv.execute(() -> {
@@ -90,6 +95,7 @@ public final class StockpileServer {
             ServerConfig.maybeReload();
             long now = System.nanoTime();
             incoming.values().removeIf(receiver -> receiver.expired(now));
+            incomingLists.values().removeIf(receiver -> receiver.expired(now));
         }
 
         StockpileScanner.tick(srv, STATE);
@@ -107,6 +113,7 @@ public final class StockpileServer {
 
     private static void onStopping(MinecraftServer srv) {
         incoming.clear();
+        incomingLists.clear();
         StockpileScanner.clear();
         if (STATE.isLoaded()) {
             STATE.save(srv);
@@ -117,31 +124,35 @@ public final class StockpileServer {
     // 报文处理
     // ------------------------------------------------------------------
 
-    private static void receivePart(MessageParts.Part part, ServerPlayer player) {
+    private enum Channel { SINGLE, TASK, LIST }
+
+    private static void receivePart(MessageParts.Part part, ServerPlayer player, boolean list) {
         if (player == null) return;
         java.util.UUID sender = player.getUUID();
-        if (!ServerConfig.canEdit(player)) {
+        // 认领不需要编辑任务权限。忽略操作仍在 applyIgnore 校验。
+        if (!list && !ServerConfig.canEdit(player)) {
             incoming.remove(sender);
             if (part.offset() == 0) reply(player, "§c你没有权限改备货任务。");
             return;
         }
-        MessageParts.Receiver receiver = incoming.computeIfAbsent(sender,
+        var receivers = list ? incomingLists : incoming;
+        MessageParts.Receiver receiver = receivers.computeIfAbsent(sender,
                 ignored -> new MessageParts.Receiver(MessageParts.REQUEST_BYTES));
         try {
             String json = receiver.accept(part, System.nanoTime());
-            if (json != null) handle(json, player, true);
+            if (json != null) handle(json, player, list ? Channel.LIST : Channel.TASK);
         } catch (IllegalArgumentException ex) {
             reply(player, "§c" + ex.getMessage() + "，原任务未修改。");
         } finally {
-            if (!receiver.pending()) incoming.remove(sender);
+            if (!receiver.pending()) receivers.remove(sender);
         }
     }
 
     private static void handle(String json, ServerPlayer player) {
-        handle(json, player, false);
+        handle(json, player, Channel.SINGLE);
     }
 
-    private static void handle(String json, ServerPlayer player, boolean fragmented) {
+    private static void handle(String json, ServerPlayer player, Channel channel) {
         if (player == null) {
             return;
         }
@@ -154,7 +165,8 @@ public final class StockpileServer {
             String op = stringOr(root, "op", "");
             String id = stringOr(root, "id", "");
 
-            if (fragmented && !ClientOps.TASK.equals(op) && !ClientOps.ADD_FILL.equals(op)) return;
+            if (channel == Channel.TASK && !ClientOps.TASK.equals(op) && !ClientOps.ADD_FILL.equals(op)) return;
+            if (channel == Channel.LIST && !ListBatches.supported(op)) return;
             switch (op) {
                 case ClientOps.HELLO -> {
                     sendCatalogue(player);
@@ -282,12 +294,11 @@ public final class StockpileServer {
         broadcastAll();
 
         String suffix = unknown.isEmpty() ? "" : "，忽略了 " + unknown.size() + " 个本服不存在的物品";
-        String fillPart = task.fillRequired.isEmpty() ? ""
-                : String.format("（另有填充物 %d 种 / %s 个）", task.fillRequired.size(),
-                ItemIds.count(task.requiredTotal(TaskData.LIST_FILL)));
-        reply(player, String.format("§a已保存任务：§f%s ×%d§a，%d 种材料，共 %s 个%s%s。",
+        reply(player, String.format("§a已保存任务：§f%s ×%d§a，共需 %s 种材料（建筑 %s 种，填充 %s 种），合计 %s 个%s。",
                 task.name.isBlank() ? "未命名投影" : task.name, task.multiplier(),
-                task.requiredCount(), ItemIds.count(task.requiredTotal()), suffix, fillPart));
+                ItemIds.count(task.totalRequiredKinds()), ItemIds.count(task.requiredCount()),
+                ItemIds.count(task.requiredCount(TaskData.LIST_FILL)),
+                ItemIds.count(task.requiredTotal() + task.requiredTotal(TaskData.LIST_FILL)), suffix));
     }
 
     /** 解析 {@code [[物品id, 数量], ...]} 这类需求数组，越界/未知物品都跳过。 */
@@ -410,12 +421,13 @@ public final class StockpileServer {
         }
         boolean on = root.has("on") && root.get("on").getAsBoolean();
         int changed = 0;
+        String list = listOf(root);
         if (root.has("items") && root.get("items").isJsonArray()) {
             for (JsonElement element : root.getAsJsonArray("items")) {
                 if (element.isJsonNull()) {
                     continue;
                 }
-                if (task.setIgnored(listOf(root), element.getAsString(), on)) {
+                if (task.setIgnored(list, element.getAsString(), on)) {
                     changed++;
                 }
             }
@@ -480,6 +492,30 @@ public final class StockpileServer {
         // 成功不刷聊天栏：界面上数字会立刻变
     }
 
+    public record ClaimResult(int applied, String firstError) {}
+
+    /** 对完整请求逐项校验，失败的条目不会阻止靠后的材料。 */
+    public static ClaimResult applyClaims(TaskData task, String list, String player, JsonArray items) {
+        int applied = 0;
+        String firstError = null;
+        for (JsonElement element : items) {
+            if (!element.isJsonArray()) continue;
+            JsonArray pair = element.getAsJsonArray();
+            if (pair.size() < 2 || !pair.get(0).isJsonPrimitive() || !pair.get(1).isJsonPrimitive()) continue;
+            int amount;
+            try {
+                amount = pair.get(1).getAsInt();
+            } catch (NumberFormatException e) {
+                if (firstError == null) firstError = "认领数量无效";
+                continue;
+            }
+            String error = task.setClaim(list, pair.get(0).getAsString(), player, amount);
+            if (error == null) applied++;
+            else if (firstError == null) firstError = error;
+        }
+        return new ClaimResult(applied, firstError);
+    }
+
     /**
      * 一次认领多种材料：逐项套用，最后只落盘一次、广播一次。
      *
@@ -495,31 +531,9 @@ public final class StockpileServer {
             return;
         }
 
-        int applied = 0;
-        String firstError = null;
-        for (JsonElement element : root.getAsJsonArray("items")) {
-            if (applied >= MAX_CLAIM_BATCH) {
-                break;
-            }
-            if (!element.isJsonArray()) {
-                continue;
-            }
-            JsonArray pair = element.getAsJsonArray();
-            if (pair.size() < 2) {
-                continue;
-            }
-            String itemId = pair.get(0).getAsString();
-            int amount = pair.get(1).getAsInt();
-            String error = task.setClaim(listOf(root), itemId, nameOf(player), amount);
-            if (error != null) {
-                if (firstError == null) {
-                    firstError = error;
-                }
-                continue;
-            }
-            applied++;
-        }
-
+        var result = applyClaims(task, listOf(root), nameOf(player), root.getAsJsonArray("items"));
+        int applied = result.applied();
+        String firstError = result.firstError();
         if (applied > 0) {
             STATE.save(server);
             broadcastAll();

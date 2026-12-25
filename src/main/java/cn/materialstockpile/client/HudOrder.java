@@ -5,18 +5,27 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * HUD 的排序：**自己认领的材料排到最前面**，剩下的保持原来的「缺得最多优先」。
+ * HUD 的排序：**自己认领的材料排到最前面**，组内保留原来的总需求顺序。
  *
  * <p>纯函数、不碰 Minecraft 类型，方便离线把各种组合都验一遍。
  */
 public final class HudOrder {
+    /** 两类都有缺口时跟随选中的页。只剩一类待收集时，HUD 自动跟随该类。 */
+    public static boolean useFillProgress(boolean fillPage, boolean buildingPending,
+                                          boolean fillPending, Board.KindCounts counts) {
+        if (counts.fill() == 0) return false;
+        if (counts.building() == 0) return true;
+        if (buildingPending != fillPending) return fillPending;
+        return fillPage;
+    }
+
     private HudOrder() {
     }
 
     /**
      * 把「我认领过的行」提到前面，两组内部各自保持传入顺序（稳定分组）。
      *
-     * @param rows       已经排好序的行（一般是缺得最多的在前）
+     * @param rows       已经排好序的行（一般是需求最多的在前）
      * @param playerName 本地玩家名；空名字视为没有认领信息，原样返回
      */
     public static List<Board.Row> claimsFirst(List<Board.Row> rows, String playerName) {

@@ -7,6 +7,10 @@ final class HudVisibility {
     private HudVisibility() {
     }
 
+    static boolean hasScreen(Minecraft minecraft) {
+        return minecraft.screen != null;
+    }
+
     static boolean isHidden(Minecraft minecraft) {
         return minecraft.options.hideGui;
     }

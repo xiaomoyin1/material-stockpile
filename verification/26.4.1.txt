@@ -15,8 +15,11 @@
 [PASS] overrides mouseDragged
 [PASS] overrides mouseReleased
 [PASS] overrides mouseScrolled
-[PASS] 3/8 stays unchecked with five carried
+[PASS] 3/8 stored stays unchecked with no carried items
 [PASS] separate 100% / 37.5%
+[PASS] 3 stored + 5 carried completes personal fill
+[PASS] removing one reopens deficit, warehouse stays unchanged
+[PASS] shared inventory only allocated once
 [PASS] independent scroll offsets
 [PASS] drag fill up halfway
 [PASS] drag fill to end
@@ -25,12 +28,26 @@
 [PASS] fill tick threshold 8/8
 [PASS] fill tick threshold 12/8
 [PASS] fill tick threshold 3/8
+[PASS] 3 unique kinds at 3x, 2 building + 2 fill with one shared
+[PASS] missing kinds count excludes ignored or completed rows, no double count
+[PASS] single HUD progress follows selected tab
+[PASS] only pending group takes HUD priority
+[PASS] world overlay callback
+[PASS] highlight off on startup
+[PASS] warehouse bounds and dimension
+[PASS] highlight key unbound
+[PASS] includes last row after 64
+[PASS] MaLiLib 4 hotkeys, highlight unbound and 12 HUD settings
+[PASS] HUD boxes powder snow 9, lava 27 and water 64 in buckets
+[PASS] HUD items powder snow 9, lava 27 and water 64 in buckets
+[PASS] 15 claims, 8 visible, stable dragon_head until complete, returns after removal
+[PASS] 15 claims, 8 visible, stable heavy_core until complete, returns after removal
 FABRIC MENU CHECK OK
-Member references checked: 3624, missing: 0
+Member references checked: 4054, missing: 0
 [PASS] fabric.mod.json 已打进包里
 [PASS] mod id == material_stockpile
 [PASS] environment == *
-[PASS] version == 2.44.0
+[PASS] version == 2.44.4
 [PASS] 主入口可加载: cn.materialstockpile.MaterialStockpile
 [PASS] 客户端入口可加载: cn.materialstockpile.client.MaterialStockpileClient
 [PASS] 依赖与当前 Minecraft 26.4.1 匹配
@@ -263,6 +280,13 @@ Member references checked: 3624, missing: 0
 [PASS] 没人认领时明细为空
 [PASS] 千分位格式化
 [PASS] 小数字不加分隔
+[PASS] 双页未齐，建筑页只画建筑进度
+[PASS] 双页未齐，填充页只画填充进度
+[PASS] 建筑收齐后跟随填充
+[PASS] 填充收齐后跟随建筑
+[PASS] 全部完成时仍显示选择页
+[PASS] 无填充时只画建筑进度
+[PASS] 仅填充时只画填充进度
 [PASS] 自己认领的两种材料被提到前面
 [PASS] 剩下两种保持原顺序
 [PASS] 总行数不变（只是重排）
@@ -279,6 +303,39 @@ Member references checked: 3624, missing: 0
 [PASS] 只看认领：空名字返回空
 [PASS] 只看认领：null 名字返回空
 [PASS] 只看认领：null 列表返回空
+[PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 0 桶
+[PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 1 桶
+[PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 9 桶
+[PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 26 桶
+[PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 27 桶
+[PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 28 桶
+[PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 64 桶
+[PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 1,728 桶
+[PASS] minecraft:powder_snow_bucket 认领也显示桶数
+[PASS] minecraft:lava_bucket 两种 HUD 模式和详情均为 0 桶
+[PASS] minecraft:lava_bucket 两种 HUD 模式和详情均为 1 桶
+[PASS] minecraft:lava_bucket 两种 HUD 模式和详情均为 9 桶
+[PASS] minecraft:lava_bucket 两种 HUD 模式和详情均为 26 桶
+[PASS] minecraft:lava_bucket 两种 HUD 模式和详情均为 27 桶
+[PASS] minecraft:lava_bucket 两种 HUD 模式和详情均为 28 桶
+[PASS] minecraft:lava_bucket 两种 HUD 模式和详情均为 64 桶
+[PASS] minecraft:lava_bucket 两种 HUD 模式和详情均为 1,728 桶
+[PASS] minecraft:lava_bucket 认领也显示桶数
+[PASS] minecraft:water_bucket 两种 HUD 模式和详情均为 0 桶
+[PASS] minecraft:water_bucket 两种 HUD 模式和详情均为 1 桶
+[PASS] minecraft:water_bucket 两种 HUD 模式和详情均为 9 桶
+[PASS] minecraft:water_bucket 两种 HUD 模式和详情均为 26 桶
+[PASS] minecraft:water_bucket 两种 HUD 模式和详情均为 27 桶
+[PASS] minecraft:water_bucket 两种 HUD 模式和详情均为 28 桶
+[PASS] minecraft:water_bucket 两种 HUD 模式和详情均为 64 桶
+[PASS] minecraft:water_bucket 两种 HUD 模式和详情均为 1,728 桶
+[PASS] minecraft:water_bucket 认领也显示桶数
+[PASS] 只对指定三种桶换单位
+[PASS] 建筑与填充共缺 40 桶
+[PASS] 盒数汇总不重复计算桶
+[PASS] 个数汇总单列桶数
+[PASS] 普通材料继续按组显示
+[PASS] 空桶继续按每组 16 个显示
 [PASS] 一盒 = 27 格 × 64
 [PASS] 一盒 = 27 格 × 16（末影珍珠）
 [PASS] 一盒 = 27 格 × 1（工具）
@@ -327,7 +384,78 @@ Member references checked: 3624, missing: 0
 [PASS] null 列表返回空计划
 [PASS] 非正数增量不产生变化
 [PASS] 别人认领时按别人的额度算
-[PASS] 批量认领被限制在 64 项
+[PASS] block 64 项 全选含末行且排除已完成和忽略项
+[PASS] block 64 项 所选与全部一致
+[PASS] block 64 项 旧服拆包兼容
+[PASS] block 64 项 新版整单
+[PASS] block 64 项 实际服务端认领到末行
+[PASS] block 64 项 完整撤销
+[PASS] block 65 项 全选含末行且排除已完成和忽略项
+[PASS] block 65 项 所选与全部一致
+[PASS] block 65 项 旧服拆包兼容
+[PASS] block 65 项 新版整单
+[PASS] block 65 项 实际服务端认领到末行
+[PASS] block 65 项 完整撤销
+[PASS] block 124 项 全选含末行且排除已完成和忽略项
+[PASS] block 124 项 所选与全部一致
+[PASS] block 124 项 旧服拆包兼容
+[PASS] block 124 项 新版整单
+[PASS] block 124 项 实际服务端认领到末行
+[PASS] block 124 项 完整撤销
+[PASS] block 513 项 全选含末行且排除已完成和忽略项
+[PASS] block 513 项 所选与全部一致
+[PASS] block 513 项 旧服拆包兼容
+[PASS] block 513 项 新版整单
+[PASS] block 513 项 实际服务端认领到末行
+[PASS] block 513 项 完整撤销
+[PASS] block 6000 项 全选含末行且排除已完成和忽略项
+[PASS] block 6000 项 所选与全部一致
+[PASS] block 6000 项 旧服拆包兼容
+[PASS] block 6000 项 新版整单
+[PASS] block 6000 项 实际服务端认领到末行
+[PASS] block 6000 项 完整撤销
+[PASS] block 6000 项 忽略清单旧服按字节分包
+[PASS] block 6000 项 忽略清单新版无损还原
+[PASS] fill 64 项 全选含末行且排除已完成和忽略项
+[PASS] fill 64 项 所选与全部一致
+[PASS] fill 64 项 旧服拆包兼容
+[PASS] fill 64 项 新版整单
+[PASS] fill 64 项 实际服务端认领到末行
+[PASS] fill 64 项 完整撤销
+[PASS] fill 65 项 全选含末行且排除已完成和忽略项
+[PASS] fill 65 项 所选与全部一致
+[PASS] fill 65 项 旧服拆包兼容
+[PASS] fill 65 项 新版整单
+[PASS] fill 65 项 实际服务端认领到末行
+[PASS] fill 65 项 完整撤销
+[PASS] fill 124 项 全选含末行且排除已完成和忽略项
+[PASS] fill 124 项 所选与全部一致
+[PASS] fill 124 项 旧服拆包兼容
+[PASS] fill 124 项 新版整单
+[PASS] fill 124 项 实际服务端认领到末行
+[PASS] fill 124 项 完整撤销
+[PASS] fill 513 项 全选含末行且排除已完成和忽略项
+[PASS] fill 513 项 所选与全部一致
+[PASS] fill 513 项 旧服拆包兼容
+[PASS] fill 513 项 新版整单
+[PASS] fill 513 项 实际服务端认领到末行
+[PASS] fill 513 项 完整撤销
+[PASS] fill 6000 项 全选含末行且排除已完成和忽略项
+[PASS] fill 6000 项 所选与全部一致
+[PASS] fill 6000 项 旧服拆包兼容
+[PASS] fill 6000 项 新版整单
+[PASS] fill 6000 项 实际服务端认领到末行
+[PASS] fill 6000 项 完整撤销
+[PASS] fill 6000 项 忽略清单旧服按字节分包
+[PASS] fill 6000 项 忽略清单新版无损还原
+[PASS] 认领分包通道不接受删除和新建任务
+[PASS] 多人冲突保留他人认领并继续到末行
+[PASS] 旧服按 UTF-8 字节拆分且不丢品种
+[PASS] 旧服单行超长时不发送半张清单
+[PASS] 高亮只包含框选范围及其边界
+[PASS] 维度变化停止高亮
+[PASS] 切换任务停止高亮
+[PASS] 重新框选停止高亮
 [PASS] 框选 100~140 盖到第 0~2 行
 [PASS] 覆盖判断包含两端
 [PASS] 覆盖判断排除区间外
@@ -339,7 +467,31 @@ Member references checked: 3624, missing: 0
 [PASS] 行高非法算空
 [PASS] 空区间 covers 为假
 [PASS] null 区间 covers 为假
-[PASS] 入库3/8，背包5，已认领5，仍缺5且不打勾
+[PASS] 未选任务为零
+[PASS] 建筑2种填充2种，共用1种，总3种缺2种
+[PASS] 任务目录也按品种去重
+[PASS] 背包补足建筑后，填充不足仍缺同一品种
+[PASS] 背包先补建筑再分给填充，同种材料只抵扣一次
+[PASS] 同种物品少一个仍缺一个
+[PASS] 背包不写回原始快照或导出库存
+[PASS] 同种两页收齐才减掉一个缺少品种
+[PASS] 全部收齐仍显示总数
+[PASS] 只忽略建筑页的共用品种
+[PASS] 两页都忽略才扣除
+[PASS] 全部忽略为零
+[PASS] 空盒与不同内容盒分开，相同品种重复行去重
+[PASS] 大清单放大3倍不影响品种数量
+[PASS] 仓库3个并认领5个仍缺5个
+[PASS] 仓库3背包4仍缺1且不打勾
+[PASS] 仓库3背包5个人8/8打勾
+[PASS] 失去背包物品重新出现且不累加
+[PASS] 3 个物品在背包和仓库间分配，入库 0 后仍缺 9
+[PASS] 3 个物品在背包和仓库间分配，入库 1 后仍缺 9
+[PASS] 3 个物品在背包和仓库间分配，入库 2 后仍缺 9
+[PASS] 3 个物品在背包和仓库间分配，入库 3 后仍缺 9
+[PASS] 未齐材料按需求和ID固定顺序
+[PASS] 填充收齐后从HUD移除且在详情末尾保留勾
+[PASS] 已忽略的填充行不占用背包
 [PASS] 建筑100%，填充37.5%
 [PASS] 缺一个也不四舍五入为100%
 [PASS] 目录分开同步
@@ -409,6 +561,8 @@ Member references checked: 3624, missing: 0
 [PASS] 看板报文带 fill 行
 [PASS] 空潜影盒没有品种后缀
 [PASS] 空盒、木盒和石盒不重复抵扣
+[PASS] 背包区分空盒与指定内容盒并计入盒内散料
+[PASS] 背包新增空盒后填充收齐
 [PASS] 装了木头的潜影盒带品种后缀
 [PASS] 木头的和石头的不是同一个键
 [PASS] 同内容同键
@@ -429,6 +583,7 @@ Member references checked: 3624, missing: 0
 [PASS] 右半箱变化时只读右半
 [PASS] 只框半箱时不读取选区外方块
 [PASS] 中文语言文件已打包
+[PASS] 不再显示固定增量按钮
 [PASS] 配置项的名字和说明都有翻译
 [PASS] 面板标题与分组有翻译
 [PASS] 倍数窗口继承 MaLiLib 的 GuiTextInputBase
@@ -446,6 +601,7 @@ Member references checked: 3624, missing: 0
 [PASS] 联机用服务器地址
 [PASS] 都没有时兜底
 [PASS] 单机优先于服务器地址
+[PASS] 高亮快捷键默认未绑定
 [PASS] 默认打开面板键 = M,Z
 [PASS] 默认框选仓库键 = LEFT_SHIFT,C
 [PASS] 默认打开配置键 = M,X
@@ -473,6 +629,7 @@ Member references checked: 3624, missing: 0
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 getVisibleMaterialRequests @RETURN
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 hasVisibleMaterialLists @RETURN
 [PASS] QuickCraft mixin 配置已打进包里
+[SKIP] 没装 QuickCraft，跳过接口核对（mixin 注入点上面已验）
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 的 @Mixin 指向 fi.dy.masa.malilib.gui.GuiBase
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 initGui @HEAD
@@ -525,4 +682,4 @@ Member references checked: 3624, missing: 0
 [PASS] 超出内存保护预算时不发送任何半包
 [PASS] 接收端先检查声明长度
 [PASS] 513 种不同注册物品可提交
-RESULT: 498 passed, 0 failed
+RESULT: 637 passed, 0 failed

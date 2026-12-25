@@ -14,12 +14,32 @@ import com.google.gson.JsonParser;
  */
 public final class BoardCache {
     private static volatile TaskList tasks = new TaskList();
-    private static volatile Board board = new Board();
-    private static Board warehouse = board;
+    // 只在快照或背包变化时统计一次。备货板和 HUD 共用同一份结果。
+    private record View(Board board, Board.KindCounts kinds) {
+        View(Board board) {
+            this(board, board.kindCounts());
+        }
+    }
+    private static Board warehouse = new Board();
+    private static volatile View view = new View(warehouse);
     private static java.util.Map<String, Integer> lastCarried = java.util.Map.of();
     private static int inventoryVersion;
+    private static boolean inventoryEnabled;
+    private static CarriedInventory carriedInventory = new CarriedInventory(warehouse);
     private static volatile java.util.Map<String, Integer> warehouseTargets = java.util.Map.of();
     private static volatile String selectedId = "";
+    // 按任务记住这个客户端最后打开的页。断开连接时清空，不改变其他玩家的 HUD。
+    private static final java.util.Set<String> fillPages = new java.util.HashSet<>();
+
+    static boolean fillPageSelected() {
+        return fillPages.contains(selectedId);
+    }
+
+    static void setFillPage(boolean fill) {
+        if (selectedId.isBlank()) return;
+        if (fill) fillPages.add(selectedId);
+        else fillPages.remove(selectedId);
+    }
     private static volatile long receivedAtMillis;
     /** 本会话有没有收到过服务端的报文：收到过就说明服务端装了模组，不该走本地模式。 */
     private static volatile boolean serverSeen;
@@ -45,8 +65,10 @@ public final class BoardCache {
                 var targets = cn.materialstockpile.util.CollectDemand.warehouseTargets(parsed);
                 warehouse = parsed;
                 warehouseTargets = targets;
-                lastCarried = ClientConfig.get().countCarried && !parsed.isEmpty() ? carriedCounts() : java.util.Map.of();
-                board = parsed.displayWithCarried(lastCarried);
+                carriedInventory = new CarriedInventory(parsed);
+                inventoryEnabled = ClientConfig.get().countCarried;
+                lastCarried = inventoryEnabled && !parsed.isEmpty() ? carriedCounts() : java.util.Map.of();
+                view = new View(parsed.displayWithCarried(lastCarried));
                 selectedId = parsed.id == null ? "" : parsed.id;
             }
             receivedAtMillis = System.currentTimeMillis();
@@ -59,12 +81,13 @@ public final class BoardCache {
     static void refreshCarried(int version, boolean periodic) {
         if (warehouse.isEmpty()) return;
         boolean enabled = ClientConfig.get().countCarried;
-        if (enabled && !periodic && version == inventoryVersion) return;
+        if (enabled == inventoryEnabled && (!enabled || (!periodic && version == inventoryVersion))) return;
+        inventoryEnabled = enabled;
         inventoryVersion = version;
         var counts = enabled ? carriedCounts() : java.util.Map.<String, Integer>of();
         if (!lastCarried.equals(counts)) {
             lastCarried = counts;
-            board = warehouse.displayWithCarried(counts);
+            view = new View(warehouse.displayWithCarried(counts));
         }
     }
 
@@ -72,32 +95,13 @@ public final class BoardCache {
         return serverSeen;
     }
 
-    /** 玩家背包里各类材料的数量（合并时按 id 取，多余的会被忽略）。 */
     private static java.util.Map<String, Integer> carriedCounts() {
-        java.util.Map<String, Integer> counts = new java.util.HashMap<>();
-        net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
-        if (minecraft.player == null) {
-            return counts;
-        }
-        var inventory = minecraft.player.getInventory();
-        int size = inventory.getContainerSize();
-        for (int slot = 0; slot < size; slot++) {
-            net.minecraft.world.item.ItemStack stack = inventory.getItem(slot);
-            if (stack.isEmpty()) {
-                continue;
-            }
-            // 用同一个计数器，潜影盒 / 收纳袋里的东西也算（深度上限 3）
-            cn.materialstockpile.server.ContainerCounter.addStack(stack, counts, null, 0);
-        }
-        return counts;
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        return player == null ? java.util.Map.of() : carriedInventory.count(player.getInventory());
     }
 
     static java.util.Map<String, Integer> warehouseTargets() {
         return warehouseTargets;
-    }
-
-    static int carried(String id) {
-        return lastCarried.getOrDefault(id, 0);
     }
 
     public static TaskList tasks() {
@@ -105,7 +109,12 @@ public final class BoardCache {
     }
 
     public static Board board() {
-        return board;
+        return view.board();
+    }
+
+    static Board.KindCounts kinds(Board board) {
+        View current = view;
+        return current.board() == board ? current.kinds() : board.kindCounts();
     }
 
     public static String selectedId() {
@@ -115,8 +124,9 @@ public final class BoardCache {
     /** 选一份任务：本地先切，再告诉服务端（服务端会把详情推回来）。 */
     public static void select(String taskId) {
         selectedId = taskId == null ? "" : taskId;
-        board = new Board();
-        warehouse = board;
+        warehouse = new Board();
+        carriedInventory = new CarriedInventory(warehouse);
+        view = new View(warehouse);
         lastCarried = java.util.Map.of();
         warehouseTargets = java.util.Map.of();
         if (!selectedId.isBlank()) {
@@ -125,9 +135,11 @@ public final class BoardCache {
     }
 
     public static void clear() {
+        fillPages.clear();
         tasks = new TaskList();
-        board = new Board();
-        warehouse = board;
+        warehouse = new Board();
+        carriedInventory = new CarriedInventory(warehouse);
+        view = new View(warehouse);
         lastCarried = java.util.Map.of();
         warehouseTargets = java.util.Map.of();
         selectedId = "";
@@ -145,6 +157,6 @@ public final class BoardCache {
     }
 
     public static boolean hasBoard() {
-        return !board.isEmpty();
+        return !board().isEmpty();
     }
 }

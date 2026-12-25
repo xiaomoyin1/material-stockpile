@@ -25,6 +25,8 @@ public final class StockpileConfigs {
             new ConfigHotkey("openKey", "M,Z").apply(HOTKEY_CATEGORY);
     public static final ConfigHotkey CONFIGS_KEY =
             new ConfigHotkey("openConfigs", "M,X").apply(HOTKEY_CATEGORY);
+    public static final ConfigHotkey HIGHLIGHT_KEY =
+            new ConfigHotkey("highlightKey", "").apply(HOTKEY_CATEGORY);
     public static final ConfigHotkey REGION_KEY =
             new ConfigHotkey("regionKey", "LEFT_SHIFT,C").apply(HOTKEY_CATEGORY);
 
@@ -65,7 +67,7 @@ public final class StockpileConfigs {
             new ConfigInteger("hudMarginY", 4, 0, 400).apply(HUD_CATEGORY);
 
     /** 面板「快捷键」分组的顺序。 */
-    public static final List<IConfigBase> HOTKEY_OPTIONS = List.of(OPEN_KEY, CONFIGS_KEY, REGION_KEY);
+    public static final List<IConfigBase> HOTKEY_OPTIONS = List.of(OPEN_KEY, CONFIGS_KEY, REGION_KEY, HIGHLIGHT_KEY);
 
     /** 面板「HUD」分组的顺序。 */
     public static final List<IConfigBase> HUD_OPTIONS = List.of(
@@ -84,6 +86,7 @@ public final class StockpileConfigs {
         OPEN_KEY.setValueFromString(config.openKey);
         CONFIGS_KEY.setValueFromString(config.configsKey);
         REGION_KEY.setValueFromString(config.regionKey);
+        HIGHLIGHT_KEY.setValueFromString(config.highlightKey);
 
         HUD_ENABLED.setBooleanValue(config.hudEnabled);
         HUD_SHOW_ICONS.setBooleanValue(config.hudShowIcons);
@@ -108,6 +111,7 @@ public final class StockpileConfigs {
         config.openKey = OPEN_KEY.getStringValue();
         config.configsKey = CONFIGS_KEY.getStringValue();
         config.regionKey = REGION_KEY.getStringValue();
+        config.highlightKey = HIGHLIGHT_KEY.getStringValue();
 
         config.hudEnabled = HUD_ENABLED.getBooleanValue();
         config.hudShowIcons = HUD_SHOW_ICONS.getBooleanValue();

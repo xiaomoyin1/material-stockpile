@@ -57,6 +57,8 @@ public final class ClientConfig {
     public String regionKey = "LEFT_SHIFT,C";
     /** 打开配置面板的快捷键。 */
     public String configsKey = "M,X";
+    /** 默认留空。用户可在配置里绑定，或清空以停用。 */
+    public String highlightKey = "";
 
     /**
      * 配置版本。1 / 缺省 = F9 + F8，2 = M+C 与 左Shift+C，3 = M+Z 与 左Shift+C。
@@ -111,6 +113,7 @@ public final class ClientConfig {
             if (!regionKey.isBlank()) {
                 fresh.regionKey = regionKey;
             }
+            fresh.highlightKey = stringOr(root, "highlightKey", "").trim();
             String configsKey = stringOr(root, "configsKey", fresh.configsKey);
             if (!configsKey.isBlank()) {
                 fresh.configsKey = configsKey;
@@ -197,6 +200,7 @@ public final class ClientConfig {
             root.addProperty("openKey", config.openKey);
             root.addProperty("regionKey", config.regionKey);
             root.addProperty("configsKey", config.configsKey);
+            root.addProperty("highlightKey", config.highlightKey);
             root.addProperty("configVersion", CONFIG_VERSION);
             Files.writeString(file, GSON.toJson(root), StandardCharsets.UTF_8);
             lastModified = Files.getLastModifiedTime(file).toMillis();

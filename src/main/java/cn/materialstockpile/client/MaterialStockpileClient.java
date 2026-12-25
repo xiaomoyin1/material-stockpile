@@ -10,7 +10,7 @@ import net.minecraft.client.Minecraft;
 /**
  * 客户端入口。
  *
- * <p>只做四件事：读配置、挂报文接收、挂 HUD、挂快捷键。
+ * <p>载入配置，注册报文接收、HUD、快捷键和仓库高亮。
  * 真正的数据都在服务端算好推下来，这里没有任何「以我为准」的逻辑。
  */
 public final class MaterialStockpileClient implements ClientModInitializer {
@@ -40,6 +40,7 @@ public final class MaterialStockpileClient implements ClientModInitializer {
         if (ModPresence.litematica()) {
             GuiStockpileConfigs.register();
             Keybinds.init();
+            WarehouseHighlight.register();
             MaterialStockpile.LOGGER.info("[备货板] 客户端已加载，快捷键 {}", Keybinds.displayKey());
         } else {
             MaterialStockpile.LOGGER.warn("[备货板] 没检测到 Litematica/MaLiLib，"
@@ -61,18 +62,21 @@ public final class MaterialStockpileClient implements ClientModInitializer {
             if (wasInWorld) {
                 wasInWorld = false;
                 BoardCache.clear();
+                WarehouseHighlight.clear();
             }
             return;
         }
 
+        WarehouseHighlight.tick(minecraft);
         if (!wasInWorld) {
             wasInWorld = true;
             hello();
             return;
         }
 
-        if (ticks % 10 == 0) {
-            BoardCache.refreshCarried(minecraft.player.getInventory().getTimesChanged(), ticks % 40 == 0);
+        // 玩家背包有变化时快速更新。部分容器操作不会递增版本号，每半秒复核一次。
+        if (ticks % 2 == 0) {
+            BoardCache.refreshCarried(minecraft.player.getInventory().getTimesChanged(), ticks % 10 == 0);
         }
         if ((ticks % RESYNC_INTERVAL_TICKS) == 0) {
             hello();

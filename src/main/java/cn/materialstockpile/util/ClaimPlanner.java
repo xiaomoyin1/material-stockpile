@@ -14,9 +14,6 @@ import java.util.Map;
  * <p>纯数据计算，不碰 Minecraft 类型，离线可测。
  */
 public final class ClaimPlanner {
-    /** 单次最多提交多少种材料（报文 32 KB 上限内足够用）。 */
-    public static final int MAX_BATCH = 64;
-
     private ClaimPlanner() {
     }
 
@@ -37,14 +34,11 @@ public final class ClaimPlanner {
             return plan;
         }
         for (Board.Row row : rows) {
-            if (plan.size() >= MAX_BATCH) {
-                break;
-            }
             if (row == null) {
                 continue;
             }
             int mine = row.claimBy(me);
-            int target = Math.min(allowedFor(row, me), mine + delta);
+            int target = (int) Math.min(allowedFor(row, me), (long) mine + delta);
             if (target != mine) {
                 plan.put(row.id(), target);
             }
@@ -59,9 +53,6 @@ public final class ClaimPlanner {
             return plan;
         }
         for (Board.Row row : rows) {
-            if (plan.size() >= MAX_BATCH) {
-                break;
-            }
             if (row == null) {
                 continue;
             }
@@ -86,9 +77,6 @@ public final class ClaimPlanner {
             return plan;
         }
         for (Board.Row row : rows) {
-            if (plan.size() >= MAX_BATCH) {
-                break;
-            }
             if (row == null) {
                 continue;
             }
@@ -109,9 +97,6 @@ public final class ClaimPlanner {
             return plan;
         }
         for (Board.Row row : rows) {
-            if (plan.size() >= MAX_BATCH) {
-                break;
-            }
             if (row == null) {
                 continue;
             }

@@ -12,11 +12,12 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
 /**
- * 两个快捷键：
+ * 可在面板中自行绑定，仓库高亮默认未绑定。
  * <ul>
  *   <li>{@code openKey}（默认 M + Z）——打开备货板界面；</li>
- *   <li>{@code regionKey}（默认 F8）——把 Litematica 当前选区设成「当前选中任务」的仓库，
+ *   <li>{@code regionKey}（默认左 Shift + C）——把 Litematica 当前选区设成「当前选中任务」的仓库，
  *       不用开界面，框完直接按。</li>
+ *   <li>{@code highlightKey}（默认未绑定）开关当前仓库的容器轮廓。</li>
  * </ul>
  *
  * <p>复用 MaLiLib 自己的热键系统（和 Litematica 同一套），改完配置热重载即可生效。
@@ -25,6 +26,7 @@ public final class Keybinds {
     private static IKeybind openPanel;
     private static IKeybind openConfigs;
     private static IKeybind setRegion;
+    private static IKeybind highlight;
 
     private Keybinds() {
     }
@@ -41,12 +43,22 @@ public final class Keybinds {
             setRegion = StockpileConfigs.REGION_KEY.getKeybind();
             setRegion.setCallback(new SetRegionCallback());
 
+            highlight = StockpileConfigs.HIGHLIGHT_KEY.getKeybind();
+            highlight.setCallback((action, bind) -> {
+                if (action != KeyAction.PRESS || ClientConfig.get().highlightKey.isBlank()) return false;
+                Minecraft mc = Minecraft.getInstance();
+                if (mc.player == null || mc.level == null || HudVisibility.hasScreen(mc)) return false;
+                message(WarehouseHighlight.toggle(mc, BoardCache.board()));
+                return true;
+            });
+
             InputEventHandler.getKeybindManager().registerKeybindProvider(new IKeybindProvider() {
                 @Override
                 public void addKeysToMap(IKeybindManager manager) {
                     manager.addKeybindToMap(openPanel);
                     manager.addKeybindToMap(openConfigs);
                     manager.addKeybindToMap(setRegion);
+                    manager.addKeybindToMap(highlight);
                 }
 
                 @Override
@@ -60,12 +72,15 @@ public final class Keybinds {
         }
     }
 
-    /** 客户端配置热重载后同步三个键位。 */
+    /** 客户端配置热重载后同步键位。 */
     static void onConfigReloaded() {
         try {
             applyKey(StockpileConfigs.OPEN_KEY, ClientConfig.get().openKey);
             applyKey(StockpileConfigs.CONFIGS_KEY, ClientConfig.get().configsKey);
             applyKey(StockpileConfigs.REGION_KEY, ClientConfig.get().regionKey);
+            applyKey(StockpileConfigs.HIGHLIGHT_KEY, ClientConfig.get().highlightKey);
+            if (ClientConfig.get().highlightKey.isBlank()) WarehouseHighlight.clear();
+            InputEventHandler.getKeybindManager().updateUsedKeys();
         } catch (Throwable t) {
             MaterialStockpile.LOGGER.warn("[备货板] 同步快捷键失败", t);
         }

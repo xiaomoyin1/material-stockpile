@@ -2,8 +2,7 @@ package cn.materialstockpile.client;
 
 import cn.materialstockpile.MaterialStockpile;
 import cn.materialstockpile.net.Board;
-import cn.materialstockpile.util.BoxMath;
-import cn.materialstockpile.util.ClaimText;
+import cn.materialstockpile.util.MaterialAmounts;
 import cn.materialstockpile.util.ItemIds;
 import fi.dy.masa.malilib.render.GuiContext;
 import java.util.HashMap;
@@ -19,7 +18,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 
 /**
- * 屏幕左上角的常驻 HUD：一个总进度条 + 缺得最多的几种材料。
+ * 屏幕左上角的常驻 HUD：当前页进度条和按总需求排列的材料。
  *
  * <p>数据全部来自服务端推送（{@link BoardCache}），所以组里每个人看到的数字是同一份。
  * 走 Fabric 的 HudElement 钩子注册，不和别的模组抢 HUD 位置。
@@ -37,8 +36,7 @@ public final class StockpileHud implements GuiCompat.Hud {
     private static final int COLOR_GOOD = 0xFF5FD75F;
     /** 分区标题 / 强调色。 */
     private static final int COLOR_ACCENT = 0xFFFFD479;
-    /** 填充物分区的小标题。 */
-    private static final String FILL_TITLE = "容器填充物（单独认领）";
+
     private static final int COLOR_BAR_BG = 0xFF2A2A2A;
     private static final int COLOR_BAR_FG = 0xFF4A90E2;
     /** 认领人名字用的暗金色。 */
@@ -94,7 +92,8 @@ public final class StockpileHud implements GuiCompat.Hud {
     // 同一份快照重复渲染时复用排序结果。切任务、背包变化或切换过滤选项才重算。
     private Board sortedBoard;
     private String sortedPlayer;
-    private boolean onlyClaims, claimsFirst, allReady;
+    private boolean onlyClaims, claimsFirst, allReady, boxes;
+    private MaterialAmounts.Totals totals;
     private List<Board.Row> sortedRows, sortedFill;
 
     private void prepareRows(Board board, String me, ClientConfig config) {
@@ -110,22 +109,13 @@ public final class StockpileHud implements GuiCompat.Hud {
         if (config.hudOnlyMyClaims && !complete) {
             rows = HudOrder.claimsOnly(rows, me);
         }
-        // 自己认领的材料排前面，剩下按缺口大小
+        // 自己认领的材料排前面，保留组内的总需求顺序
         if (config.hudClaimsFirst) {
             rows = HudOrder.claimsFirst(rows, me);
         }
 
-        // 容器填充物：另一套列表，同样只列还缺的（忽略项不进来）
-        List<Board.Row> fillRows = new java.util.ArrayList<>();
-        for (Board.Row row : board.fillRows) {
-            if (!board.isFillIgnored(row.id()) && row.missing() > 0) {
-                fillRows.add(row);
-            }
-        }
-        fillRows.sort((a, b) -> {
-            int byMissing = Integer.compare(b.missing(), a.missing());
-            return byMissing != 0 ? byMissing : a.id().compareTo(b.id());
-        });
+        // 数量变化只更新数字。未齐的填充物和建筑材料都按总需求稳定排列。
+        List<Board.Row> fillRows = board.pendingFillByNeed();
         if (config.hudOnlyMyClaims) {
             fillRows = HudOrder.claimsOnly(fillRows, me);
         }
@@ -140,6 +130,8 @@ public final class StockpileHud implements GuiCompat.Hud {
         this.sortedRows = rows;
         this.sortedFill = fillRows;
         this.allReady = complete;
+        this.boxes = this.countsInBoxes(config);
+        this.totals = MaterialAmounts.totals(rows, fillRows, this.boxes, this::maxStackSize);
     }
 
     private void render(Minecraft minecraft, ClientConfig config, Board board, GuiGraphicsExtractor graphics) {
@@ -149,27 +141,34 @@ public final class StockpileHud implements GuiCompat.Hud {
         Font font = minecraft.font;
 
         if (this.sortedBoard != board || !me.equals(this.sortedPlayer)
-                || this.onlyClaims != config.hudOnlyMyClaims || this.claimsFirst != config.hudClaimsFirst) {
+                || this.onlyClaims != config.hudOnlyMyClaims || this.claimsFirst != config.hudClaimsFirst
+                || this.boxes != this.countsInBoxes(config)) {
             prepareRows(board, me, config);
         }
-        List<Board.Row> rows = this.sortedRows;
-        List<Board.Row> fillRows = this.sortedFill;
+        Board.KindCounts counts = BoardCache.kinds(board);
+        boolean fill = HudOrder.useFillProgress(BoardCache.fillPageSelected(),
+                !this.sortedRows.isEmpty(), !this.sortedFill.isEmpty(), counts);
+        // 当前进度对应的材料优先显示。另一类的缺口在下方单列，不再绘制第二条进度。
+        List<Board.Row> rows = fill ? this.sortedFill : this.sortedRows;
+        List<Board.Row> otherRows = fill ? this.sortedRows : this.sortedFill;
+        String otherTitle = fill ? "建筑材料（单独认领）" : "容器填充物（单独认领）";
         boolean complete = this.allReady;
 
         // 自己认领的都已经收齐、其它材料还没齐：没必要占着屏幕
-        if (rows.isEmpty() && fillRows.isEmpty() && !complete) {
+        if (rows.isEmpty() && otherRows.isEmpty() && !complete) {
             return;
         }
         int budget = Math.max(1, config.hudRows);
         int shown = Math.min(rows.size(), budget);
-        int shownFill = Math.min(fillRows.size(), Math.max(0, budget - shown));
+        int shownOther = Math.min(otherRows.size(), Math.max(0, budget - shown));
 
-        // 标题固定成「材料列表」，不显示投影名/文件名（和投影的材料列表 HUD 一致，也省地方）
-        String title = board.multiplier > 1 ? "材料列表 ×" + board.multiplier : "材料列表";
+        // 标题始终给出整个任务的去重总数，不受行数和「只看我认领」过滤影响。
+        String title = "材料" + (board.multiplier > 1 ? " ×" + board.multiplier : "")
+                + "　共 " + ItemIds.count(counts.total()) + " 种";
         // 「我认领 N 项」：只看认领时它就是行数，否则用来提示被截断了多少
         String claimerSuffix = "";
         if (config.hudClaimsFirst || config.hudOnlyMyClaims) {
-            int kinds = HudOrder.claimedKinds(rows, me) + HudOrder.claimedKinds(fillRows, me);
+            int kinds = HudOrder.claimedKinds(rows, me) + HudOrder.claimedKinds(otherRows, me);
             if (kinds > 0) {
                 claimerSuffix = "（我认领 " + kinds + " 项）";
             }
@@ -191,9 +190,7 @@ public final class StockpileHud implements GuiCompat.Hud {
             rightColor = COLOR_GOOD;
         } else {
             String prefix = config.hudOnlyMyClaims ? "我 缺 " : "缺 ";
-            right = this.countsInBoxes(config)
-                    ? prefix + (this.claimBoxes(rows) + this.claimBoxes(fillRows)) + " 盒"
-                    : prefix + ItemIds.count(this.claimMissing(rows) + this.claimMissing(fillRows));
+            right = prefix + this.totals.missing();
             rightColor = COLOR_BAD;
         }
 
@@ -203,34 +200,31 @@ public final class StockpileHud implements GuiCompat.Hud {
         int rowHeight = config.hudShowIcons ? 16 : 11;
         // 宽度按「需求」算：收集过程中数字变短，面板也不会跟着缩
         int contentWidth = Math.max(font.width(title) + 4 + font.width(claimerSuffix) + 8
-                + Math.max(font.width(right), font.width(this.rightWidthText(config, board))), 110);
+                + Math.max(font.width(right), font.width((config.hudOnlyMyClaims ? "我 缺 " : "缺 ") + this.totals.required())), 110);
 
         for (int i = 0; i < shown; i++) {
             Board.Row row = rows.get(i);
             String name = this.rowLabel(row, me);
             contentWidth = Math.max(contentWidth,
-                    iconWidth + font.width(name) + 10 + Math.max(font.width(this.missingTextWidest(config, row)),
-                            font.width(this.missingText(config, row))));
+                    iconWidth + font.width(name) + 10 + Math.max(font.width(this.amountText(row, row.need())),
+                            font.width(this.amountText(row, row.missing()))));
         }
-        for (int i = 0; i < shownFill; i++) {
-            Board.Row row = fillRows.get(i);
+        for (int i = 0; i < shownOther; i++) {
+            Board.Row row = otherRows.get(i);
             String name = this.rowLabel(row, me);
             contentWidth = Math.max(contentWidth,
-                    iconWidth + font.width(name) + 10 + Math.max(font.width(this.missingTextWidest(config, row)),
-                            font.width(this.missingText(config, row))));
+                    iconWidth + font.width(name) + 10 + Math.max(font.width(this.amountText(row, row.need())),
+                            font.width(this.amountText(row, row.missing()))));
         }
-        if (shownFill > 0) {
-            contentWidth = Math.max(contentWidth, font.width(FILL_TITLE) + 4);
+        if (shownOther > 0) {
+            contentWidth = Math.max(contentWidth, font.width(otherTitle) + 4);
         }
 
-        boolean hasFill = board.fillTotalNeed() > 0;
-        int gap = 6;
-        if (hasFill) contentWidth = Math.max(contentWidth, 2 * font.width("建筑 99.9%") + gap);
         int width = contentWidth + pad * 2;
         int headerHeight = 14 + 11 + (config.hudShowBar ? 6 : 0);
         int bodyRows = complete
                 ? 1
-                : shown + (shownFill > 0 ? shownFill + 1 : 0);
+                : shown + (shownOther > 0 ? shownOther + 1 : 0);
         if (bodyRows < 1) {
             bodyRows = 1;
         }
@@ -261,10 +255,8 @@ public final class StockpileHud implements GuiCompat.Hud {
         }
         ctx.drawString(font, right, x + width - pad - font.width(right), y + 3, rightColor, false);
 
-        int part = hasFill ? (contentWidth - gap) / 2 : contentWidth;
-        drawProgress(ctx, font, x + pad, y + 14, part, "建筑", board.progress(), config.hudShowBar);
-        if (hasFill) drawProgress(ctx, font, x + pad + part + gap, y + 14, part,
-                "填充", board.fillProgress(), config.hudShowBar);
+        drawProgress(ctx, font, x + pad, y + 14, contentWidth, fill ? "填充" : "建筑",
+                fill ? board.fillProgress() : board.progress(), config.hudShowBar);
 
         int rowY = y + headerHeight;
         if (complete) {
@@ -275,13 +267,12 @@ public final class StockpileHud implements GuiCompat.Hud {
                 this.drawRow(ctx, font, x, rowY, width, pad, iconWidth, textOffset, config, me, rows.get(i));
                 rowY += rowHeight;
             }
-            if (shownFill > 0) {
-                // 分隔行：下面是容器填充物那一套（单独认领、单独缺口）
-                ctx.drawString(font, FILL_TITLE, x + pad, rowY + textOffset, COLOR_ACCENT, false);
+            if (shownOther > 0) {
+                ctx.drawString(font, otherTitle, x + pad, rowY + textOffset, COLOR_ACCENT, false);
                 rowY += rowHeight;
-                for (int i = 0; i < shownFill; i++) {
+                for (int i = 0; i < shownOther; i++) {
                     this.drawRow(ctx, font, x, rowY, width, pad, iconWidth, textOffset, config, me,
-                            fillRows.get(i));
+                            otherRows.get(i));
                     rowY += rowHeight;
                 }
             }
@@ -302,7 +293,7 @@ public final class StockpileHud implements GuiCompat.Hud {
             }
         }
         String name = this.rowLabel(row, me);
-        String missing = this.missingText(config, row);
+        String missing = this.amountText(row, row.missing());
         ctx.drawString(font, name, x + pad + iconWidth, rowY + textOffset, COLOR_TEXT, false);
         int missingX = x + width - pad - font.width(missing);
         ctx.drawString(font, missing, missingX, rowY + textOffset, COLOR_COUNT, false);
@@ -329,55 +320,9 @@ public final class StockpileHud implements GuiCompat.Hud {
         return !"items".equalsIgnoreCase(config.hudCountMode);
     }
 
-    /** 一行里「还差多少」的文字：满盒 + 组 + 个，或者纯个数。 */
-    private String missingText(ClientConfig config, Board.Row row) {
-        if (!this.countsInBoxes(config)) {
-            return ItemIds.count(row.missing());
-        }
-        return BoxMath.compact(row.missing(), this.maxStackSize(row.id()));
-    }
-
-    /** 算「最宽」的缺口文字（按需求算），给面板宽度用：收集过程中宽度不变。 */
-    private String missingTextWidest(ClientConfig config, Board.Row row) {
-        if (!this.countsInBoxes(config)) {
-            return ItemIds.count(row.need());
-        }
-        return BoxMath.compact(row.need(), this.maxStackSize(row.id()));
-    }
-
-    /** 右上角那个总缺口的最宽形态（按需求算），同样只用于宽度。 */
-    private String rightWidthText(ClientConfig config, Board board) {
-        long value;
-        if (this.countsInBoxes(config)) {
-            value = 0;
-            for (Board.Row row : board.rows) {
-                value += BoxMath.boxesFor(Math.max(0, row.need()), this.maxStackSize(row.id()));
-            }
-        } else {
-            value = board.totalNeed();
-        }
-        String prefix = config.hudOnlyMyClaims ? "我 缺 " : "缺 ";
-        return prefix + value + (this.countsInBoxes(config) ? " 盒" : "");
-    }
-
-    /** 只看自己认领时，右上角报的缺口（盒）。 */
-    private long claimBoxes(List<Board.Row> rows) {
-        long sum = 0;
-        for (Board.Row row : rows) {
-            if (row.missing() > 0) {
-                sum += BoxMath.boxesFor(row.missing(), this.maxStackSize(row.id()));
-            }
-        }
-        return sum;
-    }
-
-    /** 只看自己认领时，右上角报的缺口（个）。 */
-    private long claimMissing(List<Board.Row> rows) {
-        long sum = 0;
-        for (Board.Row row : rows) {
-            sum += Math.max(0, row.missing());
-        }
-        return sum;
+    /** 实际绘制和预留宽度使用同一种单位。 */
+    private String amountText(Board.Row row, int amount) {
+        return MaterialAmounts.hud(row.id(), amount, this.boxes, this.boxes ? this.maxStackSize(row.id()) : 1);
     }
 
     /** 物品的堆叠上限，按 id 缓存（石头 64 / 末影珍珠 16 / 工具 1）。 */

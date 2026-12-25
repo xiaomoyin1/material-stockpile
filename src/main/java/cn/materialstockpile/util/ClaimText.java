@@ -25,6 +25,10 @@ public final class ClaimText {
      * @param maxEntries 最多列几个人
      */
     public static String inline(List<Board.Claim> claims, int maxEntries) {
+        return inline(claims, maxEntries, "");
+    }
+
+    public static String inline(List<Board.Claim> claims, int maxEntries, String itemId) {
         if (claims == null || claims.isEmpty()) {
             return "";
         }
@@ -38,7 +42,7 @@ public final class ClaimText {
             if (shown > 0) {
                 builder.append(SEPARATOR);
             }
-            builder.append(claim.player()).append(' ').append(count(claim.amount()));
+            builder.append(claim.player()).append(' ').append(MaterialAmounts.count(itemId, claim.amount()));
             shown++;
         }
         if (claims.size() > shown) {
@@ -66,12 +70,16 @@ public final class ClaimText {
 
     /** 悬停提示用的逐行明细，每行一个认领人。 */
     public static List<String> lines(List<Board.Claim> claims) {
+        return lines(claims, "");
+    }
+
+    public static List<String> lines(List<Board.Claim> claims, String itemId) {
         List<String> out = new ArrayList<>();
         if (claims == null) {
             return out;
         }
         for (Board.Claim claim : claims) {
-            out.add("· " + claim.player() + " 认领 " + count(claim.amount()));
+            out.add("· " + claim.player() + " 认领 " + MaterialAmounts.count(itemId, claim.amount()));
         }
         return out;
     }

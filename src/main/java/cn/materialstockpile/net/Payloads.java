@@ -43,11 +43,17 @@ public final class Payloads {
 
     public static final CustomPacketPayload.Type<TaskPart> TASK_PART =
             new CustomPacketPayload.Type<>(Identifier.parse(MaterialStockpile.MOD_ID + ":task_part"));
+    public static final CustomPacketPayload.Type<ListPart> LIST_PART =
+            new CustomPacketPayload.Type<>(Identifier.parse(MaterialStockpile.MOD_ID + ":list_part"));
     public static final CustomPacketPayload.Type<BoardPart> BOARD_PART =
             new CustomPacketPayload.Type<>(Identifier.parse(MaterialStockpile.MOD_ID + ":board_part"));
 
     public record TaskPart(MessageParts.Part part) implements CustomPacketPayload {
         @Override public Type<TaskPart> type() { return TASK_PART; }
+    }
+
+    public record ListPart(MessageParts.Part part) implements CustomPacketPayload {
+        @Override public Type<ListPart> type() { return LIST_PART; }
     }
 
     public record BoardPart(MessageParts.Part part) implements CustomPacketPayload {
@@ -56,6 +62,8 @@ public final class Payloads {
 
     public static final StreamCodec<FriendlyByteBuf, TaskPart> TASK_PART_CODEC =
             StreamCodec.of((buf, msg) -> msg.part().write(buf), buf -> new TaskPart(MessageParts.Part.read(buf)));
+    public static final StreamCodec<FriendlyByteBuf, ListPart> LIST_PART_CODEC =
+            StreamCodec.of((buf, msg) -> msg.part().write(buf), buf -> new ListPart(MessageParts.Part.read(buf)));
     public static final StreamCodec<FriendlyByteBuf, BoardPart> BOARD_PART_CODEC =
             StreamCodec.of((buf, msg) -> msg.part().write(buf), buf -> new BoardPart(MessageParts.Part.read(buf)));
 
@@ -81,6 +89,7 @@ public final class Payloads {
         PayloadTypeRegistry.serverboundPlay().register(C2S, C2S_CODEC);
         PayloadTypeRegistry.clientboundPlay().register(S2C, S2C_CODEC);
         PayloadTypeRegistry.serverboundPlay().register(TASK_PART, TASK_PART_CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(LIST_PART, LIST_PART_CODEC);
         PayloadTypeRegistry.clientboundPlay().register(BOARD_PART, BOARD_PART_CODEC);
     }
 
@@ -122,6 +131,23 @@ public final class Payloads {
         return ClientPlayNetworking.canSend(TASK_PART)
                 && MessageParts.send(json, MessageParts.REQUEST_BYTES,
                         part -> ClientPlayNetworking.send(new TaskPart(part)));
+    }
+
+    /** 只给支持 list_part 的服务器发送大批次，旧版本自动拆为多条兼容请求。 */
+    public static boolean sendList(String json) {
+        if (!canTalkToServer()) return false;
+        boolean modern = ClientPlayNetworking.canSend(LIST_PART);
+        var messages = ListBatches.plan(json, modern);
+        if (messages.isEmpty()) return false;
+        for (String message : messages) {
+            if (fitsRequest(message, MAX_JSON)) {
+                ClientPlayNetworking.send(new ClientMessage(message));
+            } else if (!modern || !MessageParts.send(message, MessageParts.REQUEST_BYTES,
+                    part -> ClientPlayNetworking.send(new ListPart(part)))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static void sendToPlayer(ServerPlayer player, BoardMessage message) {

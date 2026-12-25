@@ -17,6 +17,11 @@ public final class NetRoute {
         return Payloads.canTalkToServer();
     }
 
+    /** 建筑材料和填充物的认领、撤销、忽略均走此入口。 */
+    public static boolean sendList(String json) {
+        return Payloads.sendList(json);
+    }
+
     /** @return 有没有发出去（false = 服务器没装 / 没连上） */
     public static boolean send(String json) {
         if (!Payloads.canTalkToServer()) {

@@ -49,16 +49,29 @@ def compilejava(d,out,paths,files,j=21,log="compile.log"):
     write(file,'\n'.join('"'+str(x).replace('\\','/')+'"' for x in params))
     call([jdk/'javac.exe','-J-XX:ActiveProcessorCount=3','-J-Dfile.encoding=UTF-8','-J-Duser.language=en','-J-Dstderr.encoding=UTF-8','@'+file.name],d,log)
 def sources(tag):
-    return [f for part in ['main','gui264' if tag=='264' else 'gui261to263','mc2612' if tag in ('261','2612','21') else 'mc262'] for f in (proj/'src'/part).rglob('*.java')]
+    render = 'render121' if tag=='21' else 'render'+('261' if tag=='2612' else tag)
+    return [f for part in ['main',render,'gui264' if tag=='264' else 'gui261to263','mc2612' if tag in ('261','2612','21') else 'mc262'] for f in (proj/'src'/part).rglob('*.java')]
 def adapt(d,files):
     import re
     n=int(d.name.split('.')[2]) if d.name.count('.')==2 else 0
     result=[]
     for f in files:
+        if n<=4 and f.name=='WarehouseRenderer.java':
+            f=proj/'src/render121old/java/cn/materialstockpile/client/WarehouseRenderer.java'
         s=read(f)
         def sub(a,b):
             nonlocal s
             s=s.replace(a,b)
+        if f.name=='WarehouseRenderer.java':
+            if 2 <= n <= 4:
+                sub('net.minecraft.client.renderer.GameRenderer::getPositionColorShader',
+                    'net.minecraft.client.renderer.CoreShaders.POSITION_COLOR')
+            if n==5:
+                sub('() -> "Stockpile containers", MaLiLibPipelines.DEBUG_LINES_MASA_SIMPLE_NO_DEPTH_NO_CULL',
+                    'MaLiLibPipelines.DEBUG_LINES_MASA_SIMPLE_NO_DEPTH_NO_CULL, com.mojang.blaze3d.buffers.BufferUsage.STATIC_WRITE')
+            if 5 <= n <= 10:
+                sub('0.003, 2.0F, builder', '0.003, builder')
+                sub('context.draw(mesh', 'context.lineWidth(2.0F).draw(mesh')
         sub('GuiGraphicsExtractor','GuiGraphics')
         sub('extractRenderState(GuiGraphics','render(GuiGraphics')
         sub('method = "extractRenderState"','method = "method_25394"')
@@ -181,7 +194,7 @@ def package(group):
                 if n=='fabric.mod.json':
                     inner=json.loads(data)
                     inner['id']='material_stockpile_core'
-                    inner['version']='2.44.0-mc.'+v
+                    inner['version']='2.44.4-mc.'+v
                     inner['name']='投影备货板 · '+v
                     inner['depends']['minecraft']='='+v
                     data=jbytes(inner)
@@ -190,7 +203,7 @@ def package(group):
         mc.append('='+v)
         entries[name]=stream.getvalue()
         meta['jars'].append({'file':name})
-    path=root/f'material_stockpile-2.44.0+mc{group}.x.jar'
+    path=root/f'material_stockpile-2.44.4+mc{group}.x.jar'
     with z.ZipFile(path,'w') as out:
         out.writestr(z.ZipInfo('fabric.mod.json'),jbytes(meta))
         for n,b in entries.items():out.writestr(z.ZipInfo(n),b)

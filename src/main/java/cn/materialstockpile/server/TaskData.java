@@ -196,6 +196,20 @@ public final class TaskData {
         return Math.max(0.0, Math.min(1.0, (double) (need - missingTotal(list)) / (double) need));
     }
 
+    /** 两张需求表按完整物品键合并，忽略项仅在所属页排除。 */
+    public int totalRequiredKinds() {
+        int count = 0;
+        for (var entry : required.entrySet()) {
+            if (entry.getValue() > 0 && !ignored.contains(entry.getKey())) count++;
+        }
+        for (var entry : fillRequired.entrySet()) {
+            String key = entry.getKey();
+            if (entry.getValue() <= 0 || fillIgnored.contains(key)) continue;
+            if (ignored.contains(key) || required.getOrDefault(key, 0) <= 0) count++;
+        }
+        return count;
+    }
+
     public int requiredCount() {
         return requiredCount(LIST_BLOCK);
     }

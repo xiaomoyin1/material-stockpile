@@ -6,6 +6,9 @@ import cn.materialstockpile.client.LitematicaBridge;
 import cn.materialstockpile.client.MenuLayout;
 import cn.materialstockpile.client.MenuLayout.Slot;
 import cn.materialstockpile.net.Board;
+import cn.materialstockpile.net.ListBatches;
+import cn.materialstockpile.client.WarehouseHighlight;
+import cn.materialstockpile.server.StockpileServer;
 import cn.materialstockpile.net.ClientOps;
 import cn.materialstockpile.net.Payloads;
 import cn.materialstockpile.net.MessageParts;
@@ -18,6 +21,7 @@ import cn.materialstockpile.server.StockpileState;
 import cn.materialstockpile.server.TaskData;
 import cn.materialstockpile.util.WorldKey;
 import cn.materialstockpile.util.BoxMath;
+import cn.materialstockpile.util.MaterialAmounts;
 import cn.materialstockpile.util.ClaimPlanner;
 import cn.materialstockpile.util.ContainerNeeds;
 import cn.materialstockpile.util.ItemIds;
@@ -110,6 +114,7 @@ public final class VerifyMod {
             run("潜影盒换算", VerifyMod::checkBoxMath);
             run("批量认领计算", VerifyMod::checkClaimPlanner);
             run("框选行区间", VerifyMod::checkRowBand);
+            run("材料总品种及去重", VerifyMod::checkKindCounts);
             run("独立进度和容器入库", VerifyMod::checkFillProgress);
             run("滚动条拖动", VerifyMod::checkScrollBar);
             run("忽略材料", VerifyMod::checkIgnore);
@@ -162,7 +167,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.44.0", "2.44.0".equals(meta.get("version").getAsString()));
+            check("version == 2.44.4", "2.44.4".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -928,6 +933,15 @@ public final class VerifyMod {
     // ------------------------------------------------------------------
 
     private static void checkHudOrder() {
+        var both = new Board.KindCounts(3, 2, 2, 2);
+        check("双页未齐，建筑页只画建筑进度", !HudOrder.useFillProgress(false, true, true, both));
+        check("双页未齐，填充页只画填充进度", HudOrder.useFillProgress(true, true, true, both));
+        check("建筑收齐后跟随填充", HudOrder.useFillProgress(false, false, true, both));
+        check("填充收齐后跟随建筑", !HudOrder.useFillProgress(true, true, false, both));
+        check("全部完成时仍显示选择页", HudOrder.useFillProgress(true, false, false, both)
+                && !HudOrder.useFillProgress(false, false, false, both));
+        check("无填充时只画建筑进度", !HudOrder.useFillProgress(true, false, false, new Board.KindCounts(1,1,0,0)));
+        check("仅填充时只画填充进度", HudOrder.useFillProgress(false, false, false, new Board.KindCounts(1,0,1,0)));
         Board.Row stone = new Board.Row("minecraft:stone", 1000, 100, List.of(new Board.Claim("Steve", 300)));
         Board.Row glass = new Board.Row("minecraft:glass", 500, 0, List.of(new Board.Claim("Alex", 200)));
         Board.Row dirt = new Board.Row("minecraft:dirt", 800, 0, List.of());
@@ -967,6 +981,37 @@ public final class VerifyMod {
     // ------------------------------------------------------------------
 
     private static void checkBoxMath() {
+        for (String id : List.of("minecraft:powder_snow_bucket", "minecraft:lava_bucket", "minecraft:water_bucket")) {
+            for (int n : new int[]{0, 1, 9, 26, 27, 28, 64, 1728}) {
+                String expected = ItemIds.count(n) + " 桶";
+                check(id + " 两种 HUD 模式和详情均为 " + expected,
+                        expected.equals(MaterialAmounts.hud(id, n, true, 1))
+                        && expected.equals(MaterialAmounts.hud(id, n, false, 1))
+                        && expected.equals(MaterialAmounts.hud(id, n, true, 64))
+                        && expected.equals(MaterialAmounts.count(id, n)));
+            }
+            var claims = List.of(new Board.Claim("Steve", 9));
+            check(id + " 认领也显示桶数", ClaimText.inline(claims, 1, id).equals("Steve 9 桶")
+                    && ClaimText.lines(claims, id).equals(List.of("· Steve 认领 9 桶")));
+        }
+        check("只对指定三种桶换单位", !MaterialAmounts.isBucket("minecraft:bucket")
+                && !MaterialAmounts.isBucket("minecraft:milk_bucket")
+                && !MaterialAmounts.isBucket("minecraft:cod_bucket")
+                && !MaterialAmounts.isBucket("other:water_bucket")
+                && MaterialAmounts.isBucket("minecraft:water_bucket#abcdef01"));
+        var water = new Board.Row("minecraft:water_bucket", 12, 3, List.of());
+        var snow = new Board.Row("minecraft:powder_snow_bucket", 27, 0, List.of());
+        var lava = new Board.Row("minecraft:lava_bucket", 64, 60, List.of());
+        var stone = new Board.Row("minecraft:stone", 1729, 1, List.of());
+        var allBuckets = MaterialAmounts.totals(List.of(water, snow), List.of(lava), true, id -> 1);
+        check("建筑与填充共缺 40 桶", allBuckets.missing().equals("40 桶") && allBuckets.required().equals("103 桶"));
+        var mixed = MaterialAmounts.totals(List.of(stone), List.of(water), true, id -> 64);
+        check("盒数汇总不重复计算桶", mixed.missing().equals("1 盒 + 9 桶") && mixed.required().equals("2 盒 + 12 桶"));
+        var raw = MaterialAmounts.totals(List.of(water), List.of(stone), false, id -> 64);
+        check("个数汇总单列桶数", raw.missing().equals("1,728 个 + 9 桶"));
+        check("普通材料继续按组显示", "9 组".equals(MaterialAmounts.hud("minecraft:stone", 576, true, 64)));
+        check("空桶继续按每组 16 个显示", "2 组".equals(MaterialAmounts.hud("minecraft:bucket", 32, true, 16)));
+
         check("一盒 = 27 格 × 64", BoxMath.capacity(64) == 1728);
         check("一盒 = 27 格 × 16（末影珍珠）", BoxMath.capacity(16) == 432);
         check("一盒 = 27 格 × 1（工具）", BoxMath.capacity(1) == 27);
@@ -1005,6 +1050,95 @@ public final class VerifyMod {
     // ------------------------------------------------------------------
     // 批量认领计算（多选后一键认领）
     // ------------------------------------------------------------------
+
+    private static com.google.gson.JsonArray requestRows(String json) {
+        return com.google.gson.JsonParser.parseString(json).getAsJsonObject().getAsJsonArray("items");
+    }
+
+    private static void checkLargeSelection() {
+        for (boolean fill : new boolean[]{false, true}) {
+            String list = fill ? ClientOps.LIST_FILL : ClientOps.LIST_BLOCK;
+            for (int size : new int[]{64, 65, 124, 513, 6000}) {
+                String label = list + " " + size + " 项";
+                TaskData task = new TaskData();
+                task.id = "warehouse";
+                var needs = fill ? task.fillRequired : task.required;
+                for (int i = 0; i < size; i++) needs.put("example:item_" + i, 3);
+                needs.put("example:ignored", 3);
+                needs.put("example:done", 3);
+                task.stored.put("example:done", 3);
+                task.setIgnored(list, "example:ignored", true);
+                Board board = task.snapshot();
+                var rows = board.missingRows(fill, fill ? board.sortedFillDisplay() : board.sortedForDisplay());
+                var claims = ClaimPlanner.planFill(rows, "Steve");
+                String tail = "example:item_" + (size - 1);
+                check(label + " 全选含末行且排除已完成和忽略项", rows.size() == size && claims.size() == size
+                        && claims.get(tail) == 3 && !claims.containsKey("example:done") && !claims.containsKey("example:ignored"));
+                check(label + " 所选与全部一致", claims.equals(ClaimPlanner.planFillMissing(rows, "Steve"))
+                        && ClaimPlanner.planAdd(rows, "Steve", 1).size() == size);
+                String request = ClientOps.claimBatch(task.id, list, claims);
+                var old = ListBatches.plan(request, false);
+                check(label + " 旧服拆包兼容", old.size() == (size + 63) / 64
+                        && old.stream().allMatch(p -> Payloads.fitsRequest(p,Payloads.MAX_JSON) && requestRows(p).size() <= 64)
+                        && old.stream().mapToInt(p -> requestRows(p).size()).sum() == size);
+                check(label + " 新版整单", ListBatches.plan(request, true).equals(List.of(request)));
+                var result = StockpileServer.applyClaims(task, list, "Steve", requestRows(transfer(request, true, true)));
+                check(label + " 实际服务端认领到末行", result.applied() == size && result.firstError() == null
+                        && task.claimedBy(list, tail, "Steve") == 3);
+                var selected = task.snapshot();
+                var releases = ClaimPlanner.planRelease(fill ? selected.fillRows : selected.rows, "Steve");
+                var release = ClientOps.claimBatch(task.id, list, releases);
+                int cancelled = 0;
+                for (String part : ListBatches.plan(release, false)) {
+                    cancelled += StockpileServer.applyClaims(task, list, "Steve", requestRows(part)).applied();
+                }
+                check(label + " 完整撤销", cancelled == size && task.claimedBy(list, tail, "Steve") == 0);
+                if (size == 6000) {
+                    var ignore = ClientOps.ignore(task.id, list, new ArrayList<>(claims.keySet()), true);
+                    var parts = ListBatches.plan(ignore, false);
+                    check(label + " 忽略清单旧服按字节分包", parts.size() > 1
+                            && parts.stream().allMatch(p -> Payloads.fitsRequest(p, Payloads.MAX_JSON))
+                            && parts.stream().mapToInt(p -> requestRows(p).size()).sum() == size);
+                    check(label + " 忽略清单新版无损还原", transfer(ignore,true,true).equals(ignore));
+                }
+            }
+        }
+        check("认领分包通道不接受删除和新建任务", !ListBatches.supported("delete") && !ListBatches.supported("task"));
+        TaskData shared = new TaskData();
+        shared.required.put("example:first", 3);
+        shared.required.put("example:last", 3);
+        shared.setClaim(ClientOps.LIST_BLOCK, "example:first", "Other", 3);
+        var partial = new LinkedHashMap<String, Integer>();
+        partial.put("example:first", 3);
+        partial.put("example:last", 3);
+        var result = StockpileServer.applyClaims(shared, ClientOps.LIST_BLOCK, "Steve",
+                requestRows(ClientOps.claimBatch("test", partial)));
+        check("多人冲突保留他人认领并继续到末行", result.firstError() != null && result.applied() == 1
+                && shared.claimedBy("example:first","Other") == 3 && shared.claimedBy("example:last","Steve") == 3);
+        var variants = new ArrayList<String>();
+        for (int i = 0; i < 300; i++) variants.add("example:id_" + i + "种".repeat(40));
+        var grouped = ListBatches.plan(ClientOps.ignore("test", variants, true), false);
+        check("旧服按 UTF-8 字节拆分且不丢品种", grouped.size() == 2
+                && grouped.stream().allMatch(p -> Payloads.fitsRequest(p,Payloads.MAX_JSON))
+                && grouped.stream().mapToInt(p -> requestRows(p).size()).sum() == 300);
+        check("旧服单行超长时不发送半张清单", ListBatches.plan(
+                ClientOps.ignore("test", List.of("one", "x".repeat(32000)), true), false).isEmpty());
+        Board b = new Board();
+        b.id = "warehouse";
+        b.dim = "minecraft:overworld";
+        b.hasBox = true;
+        b.box = new int[]{-16,-10,-5,20,64,5};
+        var region = new WarehouseHighlight.Region(b);
+        check("高亮只包含框选范围及其边界", region.contains(-16,-10,-5) && region.contains(20,64,5)
+                && region.contains(0,5,0) && !region.contains(-17,5,0) && !region.contains(20,65,5)
+                && !region.contains(1,1,6));
+        check("维度变化停止高亮", region.matches(b,b.dim) && !region.matches(b,"minecraft:the_nether"));
+        b.id = "other";
+        check("切换任务停止高亮", !region.matches(b,b.dim));
+        b.id = "warehouse";
+        b.box[3]++;
+        check("重新框选停止高亮", !region.matches(b,b.dim));
+    }
 
     private static void checkClaimPlanner() {
         // 石头：需求 1000，已认领 我 200 + Alex 300 → 我最多能到 700
@@ -1059,13 +1193,7 @@ public final class VerifyMod {
         check("非正数增量不产生变化", ClaimPlanner.planAdd(rows, "Steve", 0).isEmpty());
         check("别人认领时按别人的额度算", ClaimPlanner.planFill(rows, "Alex").get("minecraft:stone") == 1000 - 200);
 
-        // 超过单次上限要截断，不能把几千项塞进一个报文
-        List<Board.Row> many = new ArrayList<>();
-        for (int i = 0; i < ClaimPlanner.MAX_BATCH + 20; i++) {
-            many.add(new Board.Row("minecraft:test_" + i, 10, 0, List.of()));
-        }
-        check("批量认领被限制在 " + ClaimPlanner.MAX_BATCH + " 项",
-                ClaimPlanner.planFill(many, "Steve").size() == ClaimPlanner.MAX_BATCH);
+        checkLargeSelection();
     }
 
     // ------------------------------------------------------------------
@@ -1074,6 +1202,7 @@ public final class VerifyMod {
 
     private static void checkClientDefaults() {
         var config = cn.materialstockpile.client.ClientConfig.get();
+        check("高亮快捷键默认未绑定", "".equals(config.highlightKey));
         check("默认打开面板键 = M,Z", "M,Z".equals(config.openKey));
         check("默认框选仓库键 = LEFT_SHIFT,C", "LEFT_SHIFT,C".equals(config.regionKey));
         check("默认打开配置键 = M,X", "M,X".equals(config.configsKey));
@@ -1421,6 +1550,17 @@ public final class VerifyMod {
                 totals, java.util.Set.of(generic, woodKey), java.util.Set.of(generic, woodKey));
         check("空盒、木盒和石盒不重复抵扣", totals.getOrDefault(generic, 0) == 1
                 && totals.getOrDefault(woodKey, 0) == 1);
+        var inventoryBoard = new Board();
+        inventoryBoard.fillRows.add(new Board.Row(generic,1,0,null));
+        inventoryBoard.fillRows.add(new Board.Row(woodKey,1,0,null));
+        inventoryBoard.fillRows.add(new Board.Row("minecraft:stone",4,0,null));
+        var tracker = new cn.materialstockpile.client.CarriedInventory(inventoryBoard);
+        var bag = tracker.count(new StubContainer(woodBox, stoneBox, new ItemStack(Items.STONE,1)));
+        var shown = inventoryBoard.displayWithCarried(bag);
+        check("背包区分空盒与指定内容盒并计入盒内散料", !bag.containsKey(generic)
+                && shown.fillRows.get(1).done() && shown.fillRows.get(2).got()==4 && shown.fillTotalMissing()==1);
+        check("背包新增空盒后填充收齐", inventoryBoard.displayWithCarried(tracker.count(
+                new StubContainer(emptyBox, woodBox, stoneBox, new ItemStack(Items.STONE,1)))).allComplete());
         check("装了木头的潜影盒带品种后缀", ItemSignature.hasVariant(woodKey));
         check("木头的和石头的不是同一个键", !woodKey.equals(stoneKey));
         check("同内容同键", woodKey.equals(ItemSignature.keyOf(woodBox.copy())));
@@ -1542,6 +1682,65 @@ public final class VerifyMod {
                         && json.contains("minecraft:stone"));
     }
 
+    private static void checkKindCounts() {
+        var empty = new Board.KindCounts(0, 0, 0, 0);
+        check("未选任务为零", new Board().kindCounts().equals(empty));
+        StockpileState state = new StockpileState();
+        TaskData task = state.ensureTask("kinds");
+        String stone = "minecraft:stone";
+        String wood = "minecraft:oak_log";
+        String apple = "minecraft:apple";
+        task.required.put(stone, 2);
+        task.required.put(wood, 4);
+        task.fillRequired.put(stone, 3);
+        task.fillRequired.put(apple, 8);
+        task.stored.put(wood, 7);
+        task.stored.put(stone, 1);
+        task.stored.put(apple, 3);
+        Board b = Board.fromJson(task.snapshot().toJson());
+        var counts = b.kindCounts();
+        check("建筑2种填充2种，共用1种，总3种缺2种", counts.equals(new Board.KindCounts(3, 2, 2, 2))
+                && counts.shared() == 1 && task.totalRequiredKinds() == 3);
+        check("任务目录也按品种去重", TaskList.fromJson(state.catalogue().toJson()).find(task.id).items() == 3);
+        check("背包补足建筑后，填充不足仍缺同一品种",
+                b.displayWithCarried(Map.of(stone, 1, apple, 4)).kindCounts().equals(counts));
+        Board personal = b.displayWithCarried(Map.of(stone, 4, apple, 5));
+        check("背包先补建筑再分给填充，同种材料只抵扣一次", personal.allComplete()
+                && personal.kindCounts().missing() == 0 && personal.rows.getFirst().carried() == 1
+                && personal.fillRows.getFirst().carried() == 3 && personal.fillRows.getFirst().stored() == 0);
+        check("同种物品少一个仍缺一个", b.displayWithCarried(Map.of(stone, 3, apple, 5)).fillTotalMissing() == 1);
+        check("背包不写回原始快照或导出库存", b.kindCounts().equals(counts)
+                && Board.fromJson(personal.toJson()).kindCounts().equals(counts));
+        task.stored.put(stone, 5);
+        check("同种两页收齐才减掉一个缺少品种", task.snapshot().kindCounts().equals(new Board.KindCounts(3, 2, 2, 1)));
+        task.stored.put(apple, 8);
+        check("全部收齐仍显示总数", task.snapshot().kindCounts().equals(new Board.KindCounts(3, 2, 2, 0)));
+        task.ignored.add(stone);
+        check("只忽略建筑页的共用品种", task.snapshot().kindCounts().equals(new Board.KindCounts(3, 1, 2, 0))
+                && task.totalRequiredKinds() == 3);
+        task.fillIgnored.add(stone);
+        check("两页都忽略才扣除", task.snapshot().kindCounts().equals(new Board.KindCounts(2, 1, 1, 0))
+                && task.totalRequiredKinds() == 2);
+        task.fillIgnored.add(apple);
+        task.ignored.add(wood);
+        check("全部忽略为零", task.snapshot().kindCounts().equals(empty) && task.totalRequiredKinds() == 0);
+        Board variants = new Board();
+        for (String id : List.of("minecraft:shulker_box", "minecraft:shulker_box#aaaa1111",
+                "minecraft:shulker_box#bbbb2222", "minecraft:shulker_box#bbbb2222")) {
+            variants.fillRows.add(new Board.Row(id, 1, 0, null));
+        }
+        check("空盒与不同内容盒分开，相同品种重复行去重",
+                variants.kindCounts().equals(new Board.KindCounts(3, 0, 3, 3)));
+        TaskData large = new TaskData();
+        for (int i = 0; i < 6000; ++i) {
+            large.required.put("id" + i, 1);
+            large.fillRequired.put("id" + (i + 3000), 2);
+        }
+        check("大清单放大3倍不影响品种数量", large.setMultiplier(3) == null
+                && large.snapshot().kindCounts().equals(new Board.KindCounts(9000, 6000, 6000, 9000))
+                && large.totalRequiredKinds() == 9000);
+    }
+
     private static void checkFillProgress() {
         StockpileState state = new StockpileState();
         TaskData task = state.ensureTask("fill-progress");
@@ -1552,10 +1751,40 @@ public final class VerifyMod {
         task.fillRequired.put(b, 8);
         task.stored.put(b, 3);
         task.fillClaims.put(b, new java.util.LinkedHashMap<>(Map.of("Alex", 5)));
-        Board board = Board.fromJson(task.snapshot().toJson()).displayWithCarried(Map.of(b, 5));
+        Board board = Board.fromJson(task.snapshot().toJson());
         Board.Row row = board.sortedFillDisplay().getFirst();
-        check("入库3/8，背包5，已认领5，仍缺5且不打勾", row.got() == 3 && !row.done()
-                && row.missing() == 5 && !board.allComplete());
+        check("仓库3个并认领5个仍缺5个", row.got()==3 && !row.done() && row.missing()==5);
+        var partial = board.displayWithCarried(Map.of(b, 4));
+        check("仓库3背包4仍缺1且不打勾", partial.fillTotalMissing()==1 && !partial.fillRows.getFirst().done()
+                && partial.fillProgress()==0.875 && partial.pendingFillByNeed().size()==1);
+        var personal = board.displayWithCarried(Map.of(b, 5));
+        var combined = personal.sortedFillDisplay().getFirst();
+        check("仓库3背包5个人8/8打勾", combined.got()==8 && combined.done()
+                && combined.stored()==3 && combined.carried()==5 && personal.fillProgress()==1
+                && personal.pendingFillByNeed().isEmpty() && personal.allComplete());
+        check("失去背包物品重新出现且不累加", board.displayWithCarried(Map.of(b, 2)).fillTotalMissing()==3
+                && board.displayWithCarried(Map.of()).fillTotalMissing()==5);
+        for (int stored = 0; stored <= 3; stored++) {
+            Board moving = new Board();
+            moving.fillRows.add(new Board.Row(b,12,stored,List.of()));
+            Board transfer = moving.displayWithCarried(Map.of(b,3-stored));
+            check("3 个物品在背包和仓库间分配，入库 " + stored + " 后仍缺 9", transfer.fillTotalMissing()==9
+                    && !transfer.fillRows.getFirst().done());
+        }
+        Board fillOnly = new Board();
+        fillOnly.fillRows.add(new Board.Row("minecraft:dragon_head",12,0,List.of()));
+        fillOnly.fillRows.add(new Board.Row("minecraft:heavy_core",12,0,List.of()));
+        fillOnly.fillRows.add(new Board.Row("minecraft:stone",11,0,List.of()));
+        var view = fillOnly.displayWithCarried(Map.of("minecraft:dragon_head",11));
+        check("未齐材料按需求和ID固定顺序", view.pendingFillByNeed().getFirst().id().equals("minecraft:dragon_head")
+                && view.sortedFillDisplay().getFirst().id().equals("minecraft:dragon_head")
+                && view.pendingFillByNeed().getFirst().missing()==1);
+        var complete = fillOnly.displayWithCarried(Map.of("minecraft:dragon_head",12));
+        check("填充收齐后从HUD移除且在详情末尾保留勾", complete.pendingFillByNeed().size()==2
+                && complete.sortedFillDisplay().getLast().done());
+        fillOnly.fillIgnored.add("minecraft:stone");
+        check("已忽略的填充行不占用背包", fillOnly.displayWithCarried(Map.of("minecraft:stone",11))
+                .sortedFillDisplay().getLast().carried()==0);
         check("建筑100%，填充37.5%", board.progress() == 1 && board.fillProgress() == 0.375
                 && ItemIds.formatPercent(board.fillProgress()).equals("37.5%"));
         check("缺一个也不四舍五入为100%", ItemIds.formatPercent(0.99999).equals("99.9%"));
@@ -1696,7 +1925,7 @@ public final class VerifyMod {
     // 配置面板（MaLiLib 的 GuiConfigsBase）
     // ------------------------------------------------------------------
 
-    private static final String[] CONFIG_HOTKEYS = {"openKey", "openConfigs", "regionKey"};
+    private static final String[] CONFIG_HOTKEYS = {"openKey", "openConfigs", "regionKey", "highlightKey"};
 
     private static final String[] CONFIG_HUD_OPTIONS = {
             "hudEnabled", "countCarried", "countContainerContents", "hudOnlyMyClaims", "hudClaimsFirst",
@@ -1712,6 +1941,8 @@ public final class VerifyMod {
                 var lang = com.google.gson.JsonParser
                         .parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
                 int missing = 0;
+                check("不再显示固定增量按钮", !lang.has("material_stockpile.gui.claim_100")
+                        && !lang.has("material_stockpile.gui.claim_1000"));
                 for (String name : CONFIG_HOTKEYS) {
                     if (!lang.has("material_stockpile.config.hotkeys.name." + name)) {
                         missing++;
@@ -1764,7 +1995,7 @@ public final class VerifyMod {
             Class<?> configs = Class.forName("cn.materialstockpile.client.StockpileConfigs", true,
                     VerifyMod.class.getClassLoader());
             check("快捷键配置项存在", configs.getField("OPEN_KEY") != null
-                    && configs.getField("REGION_KEY") != null);
+                    && configs.getField("REGION_KEY") != null && configs.getField("HIGHLIGHT_KEY") != null);
             Object hudOptions = configs.getField("HUD_OPTIONS").get(null);
             check("HUD 配置项数量 = " + CONFIG_HUD_OPTIONS.length,
                     hudOptions instanceof java.util.List<?> list && list.size() == CONFIG_HUD_OPTIONS.length);
@@ -2071,6 +2302,10 @@ public final class VerifyMod {
     }
 
     private static String transfer(String json, boolean up) {
+        return transfer(json, up, false);
+    }
+
+    private static String transfer(String json, boolean up, boolean batch) {
         int limit = up ? MessageParts.REQUEST_BYTES : MessageParts.BOARD_BYTES;
         var rx = new MessageParts.Receiver(limit);
         List<String> messages = new ArrayList<>();
@@ -2078,7 +2313,11 @@ public final class VerifyMod {
             FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
             try {
                 MessageParts.Part decoded;
-                if (up) {
+                if (batch) {
+                    Payloads.LIST_PART_CODEC.encode(buf, new Payloads.ListPart(part));
+                    if (buf.readableBytes() > 32000) throw new AssertionError("批量分包超长");
+                    decoded = Payloads.LIST_PART_CODEC.decode(buf).part();
+                } else if (up) {
                     Payloads.TASK_PART_CODEC.encode(buf, new Payloads.TaskPart(part));
                     if (buf.readableBytes() > 32000) throw new AssertionError("分包超长");
                     decoded = Payloads.TASK_PART_CODEC.decode(buf).part();

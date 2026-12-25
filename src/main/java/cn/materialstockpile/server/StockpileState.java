@@ -108,7 +108,7 @@ public final class StockpileState {
             long fillNeed = task.requiredTotal(TaskData.LIST_FILL);
             long fillMissing = task.missingTotal(TaskData.LIST_FILL);
             list.tasks.add(new TaskList.Summary(
-                    task.id, task.name, task.fileName, task.editor, task.requiredCount(),
+                    task.id, task.name, task.fileName, task.editor, task.totalRequiredKinds(),
                     task.requiredTotal() + fillNeed,
                     task.missingTotal() + fillMissing,
                     players.size(), task.hasBox, task.multiplier(), fillNeed, fillMissing));

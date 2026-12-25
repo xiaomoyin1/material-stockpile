@@ -197,9 +197,11 @@ if (Test-Path $classesDir) { Remove-Item $classesDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $classesDir | Out-Null
 
 $guiSet = if ($mcVersion -in @('26.4','26.4.1')) { 'gui264' } else { 'gui261to263' }
+$renderSet = 'render' + ($mcVersion.Split('.')[0..1] -join '')
 $roots = @((Join-Path $projectRoot 'src\main\java'),
     (Join-Path $projectRoot "src\$sourceSet\java"),
-    (Join-Path $projectRoot "src\$guiSet\java"))
+    (Join-Path $projectRoot "src\$guiSet\java"),
+    (Join-Path $projectRoot "src\$renderSet\java"))
 $sources = Get-ChildItem -Path $roots -Recurse -File -Filter '*.java' |
     ForEach-Object { $_.FullName }
 

@@ -15,8 +15,11 @@
 [PASS] overrides method_25403
 [PASS] overrides method_25406
 [PASS] overrides method_25401
-[PASS] 3/8 stays unchecked with five carried
+[PASS] 3/8 stored stays unchecked with no carried items
 [PASS] separate 100% / 37.5%
+[PASS] 3 stored + 5 carried completes personal fill
+[PASS] removing one reopens deficit, warehouse stays unchanged
+[PASS] shared inventory only allocated once
 [PASS] independent scroll offsets
 [PASS] drag fill up halfway
 [PASS] drag fill to end
@@ -25,5 +28,19 @@
 [PASS] fill tick threshold 8/8
 [PASS] fill tick threshold 12/8
 [PASS] fill tick threshold 3/8
+[PASS] 3 unique kinds at 3x, 2 building + 2 fill with one shared
+[PASS] missing kinds count excludes ignored or completed rows, no double count
+[PASS] single HUD progress follows selected tab
+[PASS] only pending group takes HUD priority
+[PASS] world overlay callback
+[PASS] highlight off on startup
+[PASS] warehouse bounds and dimension
+[PASS] highlight key unbound
+[PASS] includes last row after 64
+[PASS] MaLiLib 4 hotkeys, highlight unbound and 12 HUD settings
+[PASS] HUD boxes powder snow 9, lava 27 and water 64 in buckets
+[PASS] HUD items powder snow 9, lava 27 and water 64 in buckets
+[PASS] 15 claims, 8 visible, stable dragon_head until complete, returns after removal
+[PASS] 15 claims, 8 visible, stable heavy_core until complete, returns after removal
 FABRIC MENU CHECK OK
-Member references checked: 3614, missing: 0
+Member references checked: 4044, missing: 0

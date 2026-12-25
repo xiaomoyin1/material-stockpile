@@ -79,13 +79,22 @@ public final class Board {
         return sum;
     }
 
-    /** 填充物面板的排序：没齐的在前，忽略的在后。 */
+    /** 两页用同一顺序。同需求按物品 ID 排，部分入库、取出或背包变化时不跳行。 */
+    private static final Comparator<Row> NEED_ORDER = Comparator.comparingInt(Row::need).reversed()
+            .thenComparing(Row::id);
+
     public List<Row> sortedFillDisplay() {
         List<Row> list = new ArrayList<>(this.fillRows);
         list.sort(Comparator.comparingInt((Row row) -> isFillIgnored(row.id()) ? 2 : (row.done() ? 1 : 0))
-                .thenComparing(Comparator.comparingInt(Row::missing).reversed())
-                .thenComparing(Row::id));
+                .thenComparing(NEED_ORDER));
         return list;
+    }
+
+    /** HUD 只显示未忽略且没齐的填充物。 */
+    public List<Row> pendingFillByNeed() {
+        List<Row> pending = missingRows(true, this.fillRows);
+        pending.sort(NEED_ORDER);
+        return pending;
     }
 
     /** 这份任务里被忽略的材料 id（忽略的不计入需求/缺口，HUD 里也不显示）。 */
@@ -110,8 +119,16 @@ public final class Board {
     public record Claim(String player, int amount) {
     }
 
-    /** 一种材料：要多少、仓库里有多少、谁认领了多少。 */
-    public record Row(String id, int need, int got, List<Claim> claims) {
+    /** got 为本行已备总量，carried 只记录个人背包分给这一行的数量，绝不发往服务器。 */
+    public record Row(String id, int need, int got, List<Claim> claims, int carried) {
+        public Row(String id, int need, int got, List<Claim> claims) {
+            this(id, need, got, claims, 0);
+        }
+
+        public int stored() {
+            return got - carried;
+        }
+
         public Row {
             claims = claims == null ? List.of() : List.copyOf(claims);
         }
@@ -148,6 +165,32 @@ public final class Board {
         public int unclaimedMissing() {
             return Math.max(0, missing() - claimTotal());
         }
+    }
+
+    /** 保留完整品种键。建筑与填充共用一个品种时，任意一页未齐都计入还缺。 */
+    public record KindCounts(int total, int building, int fill, int missing) {
+        public int shared() {
+            return building + fill - total;
+        }
+    }
+
+    public KindCounts kindCounts() {
+        var building = new java.util.HashSet<String>();
+        var fill = new java.util.HashSet<String>();
+        var missing = new java.util.HashSet<String>();
+        for (Row row : rows) {
+            if (row.need() <= 0 || isIgnored(row.id())) continue;
+            building.add(row.id());
+            if (!row.done()) missing.add(row.id());
+        }
+        for (Row row : fillRows) {
+            if (row.need() <= 0 || isFillIgnored(row.id())) continue;
+            fill.add(row.id());
+            if (!row.done()) missing.add(row.id());
+        }
+        int buildCount = building.size();
+        building.addAll(fill);
+        return new KindCounts(building.size(), buildCount, fill.size(), missing.size());
     }
 
     public boolean isEmpty() {
@@ -215,6 +258,15 @@ public final class Board {
         return Math.max(0.0, Math.min(1.0, (double) (need - this.totalMissing()) / (double) need));
     }
 
+    /** 全选和一键认领共用整张已排序列表，不受可见区域和网络分批大小影响。 */
+    public List<Row> missingRows(boolean fill, List<Row> display) {
+        List<Row> result = new ArrayList<>();
+        for (Row row : display) {
+            if (!row.done() && !(fill ? isFillIgnored(row.id()) : isIgnored(row.id()))) result.add(row);
+        }
+        return result;
+    }
+
     /** 缺得最多的排前面；missingOnly=true 时只保留还缺的项。 */
     public List<Row> sortedRows(boolean missingOnly) {
         List<Row> list = new ArrayList<>();
@@ -224,22 +276,16 @@ public final class Board {
             }
         }
         list.sort(Comparator.comparingInt(Row::missing).reversed()
-                .thenComparing(Comparator.comparingInt(Row::need).reversed())
-                .thenComparing(Row::id));
+                .thenComparing(NEED_ORDER));
         return list;
     }
 
-    /** 容器行的勾、进度、认领缺口只认入库快照。背包只预览建筑材料。 */
+    /** 个人视图的两页共用同一份背包，不修改服务器下发的原始快照。 */
     public Board displayWithCarried(Map<String, Integer> counts) {
-        return withCarried(counts, false);
+        return withCarried(counts);
     }
 
-    /** 背包发生变化时，在原始仓库快照的基础上重新合并。 */
     public Board withCarried(Map<String, Integer> counts) {
-        return withCarried(counts, true);
-    }
-
-    private Board withCarried(Map<String, Integer> counts, boolean includeFill) {
         // Row 是不可变的。共享旧行，只有带额外数量的行才新建，绝不把背包写回仓库快照。
         if (counts.isEmpty()) return this;
         Board view = new Board();
@@ -258,7 +304,7 @@ public final class Board {
         view.fillSamples.putAll(fillSamples);
         view.rows.addAll(rows);
         view.fillRows.addAll(fillRows);
-        view.addStored(counts, includeFill);
+        view.addStored(counts);
         return view;
     }
 
@@ -268,10 +314,7 @@ public final class Board {
      * <p>{@code extra} 是 物品 id -> 数量；不在板子上的物品会被忽略。
      */
     public void addStored(Map<String, Integer> extra) {
-        addStored(extra, true);
-    }
-
-    private void addStored(Map<String, Integer> extra, boolean includeFill) {
+        // 建筑页先补缺口，剩余数量给填充页。忽略项不消耗背包。
         if (extra == null || extra.isEmpty()) return;
         java.util.Set<String> fillIds = new java.util.HashSet<>();
         for (Row row : this.fillRows) {
@@ -286,14 +329,14 @@ public final class Board {
             left.put(row.id(), count - add);
             return withExtra(row, add);
         });
-        if (!includeFill) return;
         this.fillRows.replaceAll(row -> isFillIgnored(row.id()) ? row
                 : withExtra(row, left.getOrDefault(row.id(), 0)));
     }
 
     private static Row withExtra(Row row, int add) {
         if (add <= 0) return row;
-        return new Row(row.id(), row.need(), (int) Math.min(Integer.MAX_VALUE, (long) row.got() + add), row.claims());
+        int total = (int) Math.min(Integer.MAX_VALUE, (long) row.got() + add);
+        return new Row(row.id(), row.need(), total, row.claims(), total - row.stored());
     }
 
     /**
@@ -302,8 +345,7 @@ public final class Board {
     public List<Row> sortedForDisplay() {
         List<Row> list = new ArrayList<>(this.rows);
         list.sort(Comparator.comparingInt((Row row) -> isIgnored(row.id()) ? 2 : (row.done() ? 1 : 0))
-                .thenComparing(Comparator.comparingInt(Row::need).reversed())
-                .thenComparing(Row::id));
+                .thenComparing(NEED_ORDER));
         return list;
     }
 
@@ -315,8 +357,7 @@ public final class Board {
             }
         }
         // 只按「需求」排，需求一样就按 id：和收集进度完全无关，扫多少轮都不会动
-        list.sort(Comparator.comparingInt(Row::need).reversed()
-                .thenComparing(Row::id));
+        list.sort(NEED_ORDER);
         return list;
     }
 
@@ -344,7 +385,7 @@ public final class Board {
             JsonArray entry = new JsonArray();
             entry.add(row.id());
             entry.add(row.need());
-            entry.add(row.got());
+            entry.add(row.stored());
             JsonArray claims = new JsonArray();
             for (Claim claim : row.claims()) {
                 JsonArray pair = new JsonArray();
@@ -369,7 +410,7 @@ public final class Board {
                 JsonArray entry = new JsonArray();
                 entry.add(row.id());
                 entry.add(row.need());
-                entry.add(row.got());
+                entry.add(row.stored());
                 JsonArray fillClaims = new JsonArray();
                 for (Claim claim : row.claims()) {
                     JsonArray pair = new JsonArray();
