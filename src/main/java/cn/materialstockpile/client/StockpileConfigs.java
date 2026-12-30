@@ -47,6 +47,12 @@ public final class StockpileConfigs {
             new ConfigBoolean("countCarried", true).apply(HUD_CATEGORY);
     public static final ConfigBoolean HUD_ONLY_MY_CLAIMS =
             new ConfigBoolean("hudOnlyMyClaims", true).apply(HUD_CATEGORY);
+    public static final ConfigBoolean COLLECT_CURRENT_PAGE =
+            new ConfigBoolean("collectCurrentPage", true).apply(HUD_CATEGORY);
+    public static final ConfigBoolean COLLECT_ONLY_MY_CLAIMS =
+            new ConfigBoolean("collectOnlyMyClaims", true).apply(HUD_CATEGORY);
+    public static final ConfigBoolean COMPLETION_NOTICE =
+            new ConfigBoolean("completionNotice", true).apply(HUD_CATEGORY);
     /**
      * 缺口是否按潜影盒显示。
      *
@@ -72,6 +78,7 @@ public final class StockpileConfigs {
     /** 面板「HUD」分组的顺序。 */
     public static final List<IConfigBase> HUD_OPTIONS = List.of(
             HUD_ENABLED, COUNT_CARRIED, COUNT_CONTAINER_CONTENTS, HUD_ONLY_MY_CLAIMS, HUD_CLAIMS_FIRST,
+            COLLECT_CURRENT_PAGE, COLLECT_ONLY_MY_CLAIMS, COMPLETION_NOTICE,
             HUD_SHOW_ICONS, HUD_SHOW_BAR,
             HUD_ROWS, HUD_SCALE, HUD_ANCHOR, HUD_MARGIN_X, HUD_MARGIN_Y);
 
@@ -95,6 +102,9 @@ public final class StockpileConfigs {
         COUNT_CONTAINER_CONTENTS.setBooleanValue(config.countContainerContents);
         COUNT_CARRIED.setBooleanValue(config.countCarried);
         HUD_ONLY_MY_CLAIMS.setBooleanValue(config.hudOnlyMyClaims);
+        COLLECT_CURRENT_PAGE.setBooleanValue(config.collectCurrentPage);
+        COLLECT_ONLY_MY_CLAIMS.setBooleanValue(config.collectOnlyMyClaims);
+        COMPLETION_NOTICE.setBooleanValue(config.completionNotice);
         HUD_COUNT_IN_BOXES.setBooleanValue(!"items".equalsIgnoreCase(config.hudCountMode));
         HUD_ROWS.setIntegerValue(config.hudRows);
         HUD_SCALE.setDoubleValue(config.hudScale);
@@ -120,6 +130,9 @@ public final class StockpileConfigs {
         config.countContainerContents = COUNT_CONTAINER_CONTENTS.getBooleanValue();
         config.countCarried = COUNT_CARRIED.getBooleanValue();
         config.hudOnlyMyClaims = HUD_ONLY_MY_CLAIMS.getBooleanValue();
+        config.collectCurrentPage = COLLECT_CURRENT_PAGE.getBooleanValue();
+        config.collectOnlyMyClaims = COLLECT_ONLY_MY_CLAIMS.getBooleanValue();
+        config.completionNotice = COMPLETION_NOTICE.getBooleanValue();
         config.hudCountMode = HUD_COUNT_IN_BOXES.getBooleanValue() ? "boxes" : "items";
         config.hudRows = Math.max(1, Math.min(40, HUD_ROWS.getIntegerValue()));
         config.hudScale = Math.max(0.5, Math.min(3.0, HUD_SCALE.getDoubleValue()));

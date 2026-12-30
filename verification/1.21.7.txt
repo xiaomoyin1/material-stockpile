@@ -2,6 +2,11 @@
 [PASS] exactly one active core
 [PASS] universal mod detected
 [PASS] class_1937 -> materialstockpile$inventoryChanged
+[PASS] class_1703 -> materialstockpile$beforeDelivery
+[PASS] class_1703 -> materialstockpile$afterDelivery
+[PASS] class_1258 -> materialstockpile$first
+[PASS] class_1258 -> materialstockpile$second
+[PASS] double chest access returns both physical halves
 [PASS] Litematica main menu extends MaLiLib GuiBase
 [PASS] GuiBase -> materialstockpile$resetLayout
 [PASS] GuiBase -> materialstockpile$ensureButton
@@ -17,9 +22,12 @@
 [PASS] overrides method_25401
 [PASS] 3/8 stored stays unchecked with no carried items
 [PASS] separate 100% / 37.5%
+[PASS] non-claimant with 1043 items sees only warehouse
 [PASS] 3 stored + 5 carried completes personal fill
 [PASS] removing one reopens deficit, warehouse stays unchanged
 [PASS] shared inventory only allocated once
+[PASS] only own claimed row up to the claimed share
+[PASS] release stops counting unchanged inventory
 [PASS] independent scroll offsets
 [PASS] drag fill up halfway
 [PASS] drag fill to end
@@ -35,12 +43,32 @@
 [PASS] world overlay callback
 [PASS] highlight off on startup
 [PASS] warehouse bounds and dimension
+[PASS] separate building and fill warehouse setup
+[PASS] two regions survive reload and 10/4 never fills 3/8
+[PASS] same normalized region keeps inventory
+[PASS] player contributions and remaining on two pages
+[PASS] personal fill delivered 2 of 2
+[PASS] highlight uses only selected warehouse
+[PASS] bind and lock container area
+[PASS] independent locks persist through save and board
+[PASS] locked page refuses move and unlink only on that page
+[PASS] unlock confirmation expires and rejects wrong page
+[PASS] unlock confirmation rejects changed lock revision
+[PASS] overlap rejected without losing either region
+[PASS] same region returns to shared inventory
+[PASS] legacy warehouse recognized
 [PASS] highlight key unbound
 [PASS] includes last row after 64
-[PASS] MaLiLib 4 hotkeys, highlight unbound and 12 HUD settings
+[PASS] MaLiLib 4 hotkeys, highlight unbound and 15 HUD settings
+[PASS] own HUD counts only my 2 of 8 on both pages, full view keeps teammate deficit
 [PASS] HUD boxes powder snow 9, lava 27 and water 64 in buckets
 [PASS] HUD items powder snow 9, lava 27 and water 64 in buckets
 [PASS] 15 claims, 8 visible, stable dragon_head until complete, returns after removal
 [PASS] 15 claims, 8 visible, stable heavy_core until complete, returns after removal
+[PASS] independent collection filters and completion notice default on, roundtrip
+[PASS] delivery of 2 ends personal HUD and collection without removing teammate 6
+[PASS] HUD building 2 vs fill 6, four collection modes and reserved inventory
+[PASS] stale, scanning, ignored and carried stock; one verified completion notice
 FABRIC MENU CHECK OK
-Member references checked: 4039, missing: 0
+Member references checked: 5964, missing: 0
+PASS 18 highlight checks

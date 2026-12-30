@@ -48,7 +48,7 @@ public final class MultiplierScreen extends GuiCompat.Dialog {
                 int unit = row.need() / this.original;
                 if (unit <= 0) continue;
                 max = Math.min(max, TaskData.MAX_NEED / unit);
-                min = Math.max(min, Math.ceilDiv(row.claimTotal(), unit));
+                min = Math.max(min, Math.ceilDiv(row.outstandingTotal(), unit));
             }
         }
         if (n < min || n > max) {

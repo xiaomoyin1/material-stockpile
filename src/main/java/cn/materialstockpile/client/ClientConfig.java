@@ -33,6 +33,10 @@ public final class ClientConfig {
     public boolean hudClaimsFirst = true;
     /** HUD 是否只显示自己认领过的材料（默认开）。 */
     public boolean hudOnlyMyClaims = true;
+    /** QuickCraft 的两个开关互相独立，均关闭时恢复两页团队收集。 */
+    public boolean collectCurrentPage = true;
+    public boolean collectOnlyMyClaims = true;
+    public boolean completionNotice = true;
     /** 是否把玩家背包里带着的材料也算进「已收集」。 */
     public boolean countCarried = true;
     /** 是否把投影里容器的内容物（要塞进箱子的东西）也算进这份任务的备货需求。 */
@@ -97,6 +101,9 @@ public final class ClientConfig {
             fresh.hudShowBar = bool(root, "hudShowBar", fresh.hudShowBar);
             fresh.hudClaimsFirst = bool(root, "hudClaimsFirst", fresh.hudClaimsFirst);
             fresh.hudOnlyMyClaims = bool(root, "hudOnlyMyClaims", fresh.hudOnlyMyClaims);
+            fresh.collectCurrentPage = bool(root, "collectCurrentPage", fresh.collectCurrentPage);
+            fresh.collectOnlyMyClaims = bool(root, "collectOnlyMyClaims", fresh.collectOnlyMyClaims);
+            fresh.completionNotice = bool(root, "completionNotice", fresh.completionNotice);
             fresh.countCarried = bool(root, "countCarried", fresh.countCarried);
             fresh.countContainerContents = bool(root, "countContainerContents", fresh.countContainerContents);
             fresh.hudCountMode = countMode(stringOr(root, "hudCountMode", fresh.hudCountMode));
@@ -189,6 +196,9 @@ public final class ClientConfig {
             root.addProperty("hudShowBar", config.hudShowBar);
             root.addProperty("hudClaimsFirst", config.hudClaimsFirst);
             root.addProperty("hudOnlyMyClaims", config.hudOnlyMyClaims);
+            root.addProperty("collectCurrentPage", config.collectCurrentPage);
+            root.addProperty("collectOnlyMyClaims", config.collectOnlyMyClaims);
+            root.addProperty("completionNotice", config.completionNotice);
             root.addProperty("countCarried", config.countCarried);
             root.addProperty("countContainerContents", config.countContainerContents);
             root.addProperty("hudCountMode", countMode(config.hudCountMode));

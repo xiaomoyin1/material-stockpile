@@ -13,12 +13,10 @@ import cn.materialstockpile.util.ScrollBar;
 import fi.dy.masa.litematica.schematic.placement.SchematicPlacement;
 import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.gui.button.ButtonGeneric;
-import fi.dy.masa.malilib.gui.button.ButtonOnOff;
 import fi.dy.masa.malilib.render.GuiContext;
 import fi.dy.masa.malilib.render.RenderUtils;
 import fi.dy.masa.malilib.util.StringUtils;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -72,17 +70,27 @@ public final class StockpileScreen extends GuiCompat.Panel {
     /** 右侧面板：false = 建筑材料，true = 容器填充物。 */
     private boolean containerView;
     private String pageTask;
-    private ButtonGeneric containerButton;
-    /** 服务端下发的填充物样本 → 物品栈（画带内容物的潜影盒图标）。 */
-    private java.util.Map<String, ItemStack> fillIcons = java.util.Map.of();
-    private String fillIconsFor = "";
+    private ButtonGeneric containerButton, bindButton, clearRegionButton, lockRegionButton;
+    private boolean displayedLocked;
+    private RegionConfirmation confirmation;
+
+    // 两次点击必须对应同一份绑定。清点和背包变动不取消确认。
+    private record RegionConfirmation(String taskId, boolean fill, boolean separate, String dimension,
+                                      int[] bounds, long revision, boolean unlock, long expires) {
+        boolean valid(Board board, boolean currentFill) {
+            if (System.currentTimeMillis() > expires || fill != currentFill || !taskId.equals(board.id)
+                    || revision != board.lockRevision || separate != board.separateRegions()
+                    || unlock != board.locked(fill)) return false;
+            Board.Region region = board.region(fill);
+            return region.hasBox() && dimension.equals(region.dim()) && java.util.Arrays.equals(bounds, region.box());
+        }
+    }
     private Board sortedBoard;
     private boolean sortedFill;
     private List<Board.Row> sortedRows;
     private ButtonGeneric selectAllButton;
     /** Shift+拖动框选状态。 */
-    private boolean bandSelecting;
-    private int bandStartY;
+    private RowBand.Anchor bandStart;
     private int bandCurrentY;
     private String status = "";
 
@@ -103,8 +111,8 @@ public final class StockpileScreen extends GuiCompat.Panel {
     @Override
     public void initGui() {
         super.initGui();
-        // 重开界面时清掉半截的框选
-        this.bandSelecting = false;
+        // 重开、调整窗口大小时旧的滚动条和拖动坐标已经失效。
+        this.resetDrag();
 
         // 从投影配置菜单进来：先把选中项切到这份投影对应的任务
         if (this.initialTaskId != null && !this.initialTaskId.isBlank()
@@ -117,63 +125,88 @@ public final class StockpileScreen extends GuiCompat.Panel {
         int width = this.contentWidth();
         int left = this.contentLeft();
         int gap = 4;
-        int quarter = (width - gap * 3) / 4;
+        int sixth = (width - gap * 5) / 6;
         int y = 26;
+        int fifth = (width - gap * 4) / 5;
 
-        GuiCompat.addButton(this, new ButtonGeneric(left, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.from_projection")),
                 () -> this.applyTask());
 
         // 没加载的投影也能建任务：直接从磁盘上的 .litematic 算材料
-        GuiCompat.addButton(this, new ButtonGeneric(left + quarter + gap, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + sixth + gap, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.from_file")),
                 () -> this.openFileBrowser());
 
-        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 2, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap) * 2, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.refresh")),
                 () -> this.applyRefresh());
 
-        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 3, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap) * 3, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.multiplier")),
                 () -> this.openMultiplier());
 
-        // HUD 开关 / HUD 位置 / 只看认领 / 选区设为仓库 都已经挪进配置面板，这里不再重复摆按钮
+        this.bindButton = new ButtonGeneric(left + (sixth + gap) * 4, y, sixth, 20, this.bindLabel());
+        GuiCompat.addButton(this, this.bindButton, () -> {
+            this.resetConfirmation();
+            this.status = Keybinds.bindCurrentRegion();
+        });
+        this.lockRegionButton = new ButtonGeneric(left + (sixth + gap) * 5, y, sixth, 20,
+                StringUtils.translate("material_stockpile.gui.lock_region"));
+        GuiCompat.addButton(this, this.lockRegionButton, this::toggleRegionLock);
+
         y += 24;
-        GuiCompat.addButton(this, new ButtonGeneric(left, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left, y, fifth, 20,
                         StringUtils.translate("material_stockpile.gui.delete_task")),
                 () -> this.applyDelete());
 
         // 容器材料：切换右侧面板显示「容器填充物」（同一页切换，不另开窗口）
-        this.containerButton = new ButtonGeneric(left + quarter + gap, y, quarter, 20,
+        this.containerButton = new ButtonGeneric(left + fifth + gap, y, fifth, 20,
                 this.containerButtonLabel());
         GuiCompat.addButton(this, this.containerButton, () -> this.toggleContainerView());
 
         // 忽略所选：不计入需求，也不显示在 HUD（和投影材料列表的「忽略」一个意思）
-        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 2, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (fifth + gap) * 2, y, fifth, 20,
                         StringUtils.translate("material_stockpile.gui.ignore_selected")),
                 () -> this.toggleIgnoreSelected());
 
         // 和 Litematica 同款的 MaLiLib 配置面板（含改键）
-        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 3, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (fifth + gap) * 3, y, fifth, 20,
                         StringUtils.translate("material_stockpile.gui.configs")),
                 () -> this.openConfigGui());
 
+        this.clearRegionButton = new ButtonGeneric(left + (fifth + gap) * 4, y, fifth, 20,
+                StringUtils.translate("material_stockpile.gui.unbind"));
+        GuiCompat.addButton(this, this.clearRegionButton, this::unbindRegion);
+        this.resetConfirmation();
+
         y += 24;
-        GuiCompat.addButton(this, new ButtonGeneric(left, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.claim_all")),
                 () -> this.claimRest());
 
         // 一键认领：不用先选，把所有还缺的材料都认到自己上限
-        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 1, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap) * 1, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.claim_everything")),
                 () -> this.claimEverything());
 
-        GuiCompat.addButton(this, new ButtonGeneric(left + (quarter + gap) * 2, y, quarter, 20,
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap) * 2, y, sixth, 20,
                         StringUtils.translate("material_stockpile.gui.claim_release")),
                 () -> this.releaseClaim());
 
-        this.selectAllButton = new ButtonGeneric(left + (quarter + gap) * 3, y, quarter, 20, selectAllLabel());
+        this.selectAllButton = new ButtonGeneric(left + (sixth + gap) * 3, y, sixth, 20, selectAllLabel());
         GuiCompat.addButton(this, this.selectAllButton, () -> this.toggleSelectAll());
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap) * 4, y, sixth, 20, StringUtils.translate("material_stockpile.gui.confirm_delivery")),
+                this::deliverSelected);
+        GuiCompat.addButton(this, new ButtonGeneric(left + (sixth + gap) * 5, y, sixth, 20, StringUtils.translate("material_stockpile.gui.contributions")),
+                () -> {
+                    Board b = BoardCache.board();
+                    if (b.id.isBlank() || !b.supportsTracking) {
+                        this.status = "请先选择任务，确认服务端已更新到 2.45.0";
+                        return;
+                    }
+                    GuiBase.openGui(new ContributionScreen(this, b.id, this.containerView));
+                });
     }
 
 
@@ -223,15 +256,99 @@ public final class StockpileScreen extends GuiCompat.Panel {
         GuiBase.openGui(new MultiplierScreen(this, board));
     }
 
-    private void applyRefresh() {
-        String taskId = BoardCache.selectedId();
-        if (taskId == null || taskId.isBlank()) {
-            this.status = "先在左边选一份任务";
+    private String bindLabel() {
+        return StringUtils.translate(this.containerView
+                ? "material_stockpile.gui.bind_fill" : "material_stockpile.gui.bind_build");
+    }
+
+    private void resetConfirmation() {
+        if (this.confirmation != null) this.status = "";
+        this.confirmation = null;
+        this.displayedLocked = BoardCache.board().locked(this.containerView);
+        if (this.lockRegionButton != null) {
+            this.lockRegionButton.setDisplayString(StringUtils.translate(this.displayedLocked
+                    ? "material_stockpile.gui.unlock_region" : "material_stockpile.gui.lock_region"));
+        }
+        if (this.clearRegionButton != null) {
+            this.clearRegionButton.setDisplayString(StringUtils.translate("material_stockpile.gui.unbind"));
+        }
+    }
+
+    private boolean confirmRegionChange(Board board, boolean unlock) {
+        if (this.confirmation != null && this.confirmation.unlock() == unlock
+                && this.confirmation.valid(board, this.containerView)) {
+            this.resetConfirmation();
+            return true;
+        }
+        this.resetConfirmation();
+        Board.Region area = board.region(this.containerView);
+        this.confirmation = new RegionConfirmation(board.id, this.containerView, board.separateRegions(),
+                area.dim(), area.box().clone(), board.lockRevision, unlock, System.currentTimeMillis() + 4000L);
+        if (unlock) {
+            this.lockRegionButton.setDisplayString(StringUtils.translate("material_stockpile.gui.unlock_confirm"));
+            this.status = board.separateRegions()
+                    ? "4 秒内再点一次解锁本页仓库，保留绑定" : "4 秒内再点一次解锁共享仓库，两页同时生效";
+        } else {
+            this.clearRegionButton.setDisplayString(StringUtils.translate("material_stockpile.gui.unbind_confirm"));
+            this.status = "4 秒内再点一次解除本页仓库绑定，保留箱子和认领";
+        }
+        return false;
+    }
+
+    private void toggleRegionLock() {
+        Board board = BoardCache.board();
+        if (board.id.isBlank() || !board.id.equals(BoardCache.selectedId())) {
+            this.status = "请先选中任务并等待同步";
             return;
         }
-        if (this.send(ClientOps.refresh(taskId))) {
-            this.status = "已请求重新清点";
+        if (!board.supportsLocks) {
+            this.status = "仓库锁定需要服务端更新到 2.45.1";
+            return;
         }
+        if (!board.region(this.containerView).hasBox()) {
+            this.status = "请先绑定本页仓库，绑定成功后会自动锁定";
+            return;
+        }
+        boolean locked = board.locked(this.containerView);
+        if (locked != this.displayedLocked) {
+            this.resetConfirmation();
+            this.status = "仓库锁定状态已变化，请重新操作";
+            return;
+        }
+        if (locked && !this.confirmRegionChange(board, true)) return;
+        if (!locked) this.resetConfirmation();
+        if (this.send(ClientOps.lockRegion(board, this.containerView, !locked))) {
+            this.status = locked ? "已提交解锁请求" : "已提交锁定请求";
+        }
+    }
+
+    private void unbindRegion() {
+        Board board = BoardCache.board();
+        Board.Region area = board.region(this.containerView);
+        if (board.locked(this.containerView)) {
+            this.resetConfirmation();
+            this.status = "仓库已由 " + board.lockOwner(this.containerView) + " 锁定，解锁后才能解绑";
+            return;
+        }
+        if (!area.hasBox()) {
+            this.status = "本页还没有仓库";
+            return;
+        }
+        if (!board.supportsRegions) {
+            this.status = "解绑需要服务端更新到 2.44.7";
+            return;
+        }
+        if (!this.confirmRegionChange(board, false)) return;
+        if (this.send(ClientOps.clearRegion(board.id, this.listKind()))) this.status = "已提交本页解绑请求";
+    }
+
+    private void applyRefresh() {
+        Board board = BoardCache.board();
+        if (board.id.isBlank() || !board.region(this.containerView).hasBox()) {
+            this.status = "先为当前材料页设置仓库";
+            return;
+        }
+        if (this.send(ClientOps.refresh(board.id, this.listKind()))) this.status = "已请求重新清点本页仓库";
     }
 
     private void applyDelete() {
@@ -240,10 +357,13 @@ public final class StockpileScreen extends GuiCompat.Panel {
             this.status = "没有选中的任务";
             return;
         }
+        if (board.locked(false) || board.locked(true)) {
+            this.resetConfirmation();
+            this.status = "请先解锁此任务的所有仓库，再删除任务";
+            return;
+        }
         if (this.send(ClientOps.delete(board.id))) {
             this.status = "已请求删除当前任务";
-            this.selectedItems.clear();
-            this.selectedFill.clear();
         }
     }
 
@@ -302,6 +422,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
 
     /** 切换右侧面板：建筑材料和容器填充物之间来回切。 */
     private void toggleContainerView() {
+        WarehouseHighlight.clear();
         BoardCache.setFillPage(!this.containerView);
         this.applyPage(!this.containerView);
         if (!this.containerView) {
@@ -331,17 +452,24 @@ public final class StockpileScreen extends GuiCompat.Panel {
         String id = BoardCache.selectedId();
         if (id.equals(this.pageTask)) return;
         this.pageTask = id;
+        this.selectedItems.clear();
+        this.selectedFill.clear();
         this.scrolls.reset();
         this.applyPage(BoardCache.fillPageSelected());
     }
 
+    private void resetDrag() {
+        if (this.bandStart != null) this.status = "";
+        this.bandStart = null;
+        this.scrollDragging = false;
+        this.barHeight = 0;
+    }
+
     private void applyPage(boolean fill) {
         this.containerView = fill;
-        this.selectedItems.clear();
-        this.selectedFill.clear();
-        this.scrollDragging = false;
-        this.bandSelecting = false;
-        this.barHeight = 0;
+        this.resetDrag();
+        this.resetConfirmation();
+        if (this.bindButton != null) this.bindButton.setDisplayString(this.bindLabel());
         if (this.containerButton != null) {
             this.containerButton.setDisplayString(this.containerButtonLabel());
         }
@@ -379,7 +507,8 @@ public final class StockpileScreen extends GuiCompat.Panel {
             this.status = "先在右边点一种（或多种）材料";
             return;
         }
-        this.submitClaims(ClaimPlanner.planRelease(this.claimable(rows), this.myName()), "已提交撤销");
+        // 管理员忽略一项后，仍应允许本人释放之前的认领。
+        this.submitClaims(ClaimPlanner.planRelease(rows, this.myName()), "已提交撤销");
     }
 
     /** 忽略 / 取消忽略选中的材料（只影响当前面板那一套列表）。 */
@@ -428,14 +557,43 @@ public final class StockpileScreen extends GuiCompat.Panel {
                 : "material_stockpile.gui.clear_selection");
     }
 
+    private void deliverSelected() {
+        Board b = BoardCache.board();
+        if (!b.supportsTracking || b.id.isBlank()) {
+            this.status = "请先选择任务，确认服务端已更新到 2.45.0";
+            return;
+        }
+        Board.Region r = b.region(this.containerView);
+        if (!r.hasBox() || !r.loaded() || r.scanPercent() < 100) {
+            this.status = "请先加载本页仓库，等待清点完成";
+            return;
+        }
+        var items = new com.google.gson.JsonArray();
+        String me = this.myName();
+        for (var row : this.selectedRows()) {
+            if (!ignoredInMode(row.id()) && row.outstandingBy(me) > 0) items.add(row.id());
+        }
+        if (items.isEmpty()) {
+            this.status = "请先勾选本人已认领、还有待交份额的材料";
+            return;
+        }
+        var request = new com.google.gson.JsonObject();
+        request.addProperty("op", "deliver");
+        request.addProperty("list", this.listKind());
+        request.addProperty("id", b.id);
+        request.add("items", items);
+        if (this.sendList(request.toString())) this.status = "已提交 " + items.size() + " 项，由服务器核对实际入库";
+    }
+
     private void refreshSelectAllLabel() {
+        WarehouseHighlight.select(BoardCache.board(), this.containerView, this.selection());
         if (this.selectAllButton != null) {
             this.selectAllButton.setDisplayString(selectAllLabel());
         }
     }
 
 
-    /** 认领相关一律跳过当前面板里的「已忽略」项。 */
+    /** 新增认领跳过当前面板里的「已忽略」项。 */
     private List<Board.Row> claimable(List<Board.Row> rows) {
         List<Board.Row> out = new ArrayList<>();
         for (Board.Row row : rows) {
@@ -495,11 +653,6 @@ public final class StockpileScreen extends GuiCompat.Panel {
             }
         }
         return selected;
-    }
-
-    private Board.Row singleSelectedRow() {
-        List<Board.Row> rows = this.selectedRows();
-        return rows.size() == 1 ? rows.get(0) : null;
     }
 
     private String myName() {
@@ -568,6 +721,10 @@ public final class StockpileScreen extends GuiCompat.Panel {
         this.syncTaskPage();
         Font font = this.mc.font;
         Board board = BoardCache.board();
+        if (this.displayedLocked != board.locked(this.containerView)
+                || (this.confirmation != null && !this.confirmation.valid(board, this.containerView))) {
+            this.resetConfirmation();
+        }
         TaskList tasks = BoardCache.tasks();
         int left = this.contentLeft();
         int width = this.contentWidth();
@@ -577,6 +734,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
         int top = this.panelTop();
         int bottom = this.panelBottom();
         if (bottom - top < 40) {
+            this.resetDrag();
             return;
         }
         this.drawTaskPanel(ctx, font, left, top, TASK_PANEL_WIDTH, bottom - top, mouseX, mouseY);
@@ -599,23 +757,35 @@ public final class StockpileScreen extends GuiCompat.Panel {
         String name = board.name == null || board.name.isBlank() ? "（未选中任务）" : board.name;
         String file = board.fileName == null || board.fileName.isBlank() ? "" : "　文件：" + board.fileName;
         String editor = board.editor == null || board.editor.isBlank() ? "" : "　最近修改：" + board.editor;
-        Board.KindCounts kinds = BoardCache.kinds(board);
+        var stats = BoardCache.summary(board);
+        Board.KindCounts kinds = stats.kinds();
         boolean separate = this.separateKindLine(board);
         String total = "共需 " + ItemIds.count(kinds.total()) + " 种材料";
         String remaining = "还缺 " + ItemIds.count(kinds.missing()) + " 种";
+        if (!board.fillRows.isEmpty()) remaining += " / 共缺 " + ItemIds.count(stats.totalMissing() + stats.fillTotalMissing()) + " 件";
         String prefix = separate || board.isEmpty() ? "" : total + "　" + remaining + "　";
         this.line(ctx, font, left, y, prefix + "任务：" + (board.id.isBlank() ? "" : "×" + board.multiplier + "  ") + name + file + editor + "　（共 " + tasks.tasks.size() + " 份）",
                 board.name == null || board.name.isBlank() ? COLOR_MUTED : COLOR_TEXT);
         y += INFO_LINE_HEIGHT;
 
-        String box = board.hasBox
-                ? shortDim(board.dim) + String.format("  %d,%d,%d ~ %d,%d,%d",
-                board.box[0], board.box[1], board.box[2], board.box[3], board.box[4], board.box[5])
-                : "（未框选：用 Litematica 选区框住箱子，按 " + Keybinds.displayRegionKey() + " 直接设为仓库）";
-        if (board.hasBox && !board.boxLoaded) {
-            box += "　（区块未加载，数字是上次的）";
+        Board.Region area = board.region(this.containerView);
+        int[] bounds = area.box();
+        String areaName = !board.separateRegions() && area.hasBox() ? "共享仓库"
+                : (this.containerView ? "容器仓库" : "建筑仓库");
+        if (board.locked(this.containerView)) {
+            areaName += "　§6已锁定 §e" + board.lockOwner(this.containerView) + "§r";
+        } else if (area.hasBox() && board.supportsLocks) {
+            areaName += "　未锁定";
         }
-        this.line(ctx, font, left, y, "仓库：" + box, board.hasBox ? COLOR_TEXT : COLOR_MUTED);
+        String box = area.hasBox()
+                ? shortDim(area.dim()) + String.format("  %d,%d,%d ~ %d,%d,%d",
+                bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5])
+                : "未绑定，用投影框选箱子后点「" + this.bindLabel() + "」或按 " + Keybinds.displayRegionKey();
+        if (area.hasBox()) {
+            if (!area.loaded()) box += "　未加载（上次库存）";
+            else if (area.scanPercent() < 100) box += "　清点中 " + area.scanPercent() + "%";
+        }
+        this.line(ctx, font, left, y, areaName + "　" + box, area.hasBox() ? COLOR_TEXT : COLOR_MUTED);
         y += INFO_LINE_HEIGHT;
 
         if (separate) {
@@ -631,24 +801,23 @@ public final class StockpileScreen extends GuiCompat.Panel {
             y += INFO_LINE_HEIGHT;
         }
 
-        String progress = String.format("建筑：%s　已备 %s / 需要 %s　还缺 %s%s",
-                ItemIds.formatPercent(board.progress()),
-                ItemIds.count(board.totalNeed() - board.totalMissing()),
-                ItemIds.count(board.totalNeed()),
-                ItemIds.count(board.totalMissing()),
-                board.isEmpty() ? "" : (board.scanPercent < 100 ? "　（清点中 " + board.scanPercent + "%）" : ""));
-        this.line(ctx, font, left, y, progress, board.totalMissing() == 0 ? COLOR_GOOD : COLOR_TEXT);
+        String progress = String.format("建筑：%s　已备 %s / 需要 %s　还缺 %s",
+                ItemIds.formatPercent(stats.progress()),
+                ItemIds.count(stats.totalNeed() - stats.totalMissing()),
+                ItemIds.count(stats.totalNeed()),
+                ItemIds.count(stats.totalMissing()));
+        this.line(ctx, font, left, y, progress, stats.totalMissing() == 0 ? COLOR_GOOD : COLOR_TEXT);
         y += INFO_LINE_HEIGHT;
 
         // 填充物是另一套：单独显示自己的缺口，不掺进上面的建筑材料进度
         if (!board.fillRows.isEmpty()) {
             String fillLine = String.format("填充：%s　已备 %s / 需要 %s　还缺 %s",
-                    ItemIds.formatPercent(board.fillProgress()),
-                    ItemIds.count(board.fillTotalNeed() - board.fillTotalMissing()),
-                    ItemIds.count(board.fillTotalNeed()),
-                    ItemIds.count(board.fillTotalMissing()));
+                    ItemIds.formatPercent(stats.fillProgress()),
+                    ItemIds.count(stats.fillTotalNeed() - stats.fillTotalMissing()),
+                    ItemIds.count(stats.fillTotalNeed()),
+                    ItemIds.count(stats.fillTotalMissing()));
             this.line(ctx, font, left, y, fillLine,
-                    board.fillTotalMissing() == 0 ? COLOR_GOOD : COLOR_MUTED);
+                    stats.fillTotalMissing() == 0 ? COLOR_GOOD : COLOR_MUTED);
             y += INFO_LINE_HEIGHT;
         }
 
@@ -656,7 +825,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
         // 信息栏只需要头四项的名称。大批量全选时避免每帧复制整份选择。
         List<Board.Row> selectedRows = this.selectedRows(4);
         if (selectedRows.isEmpty()) {
-            claimLine = "认领：在右边点材料（可多选），下面的按钮会对所有选中项生效";
+            claimLine = "点选材料可认领或按键定位箱子。漏斗入库后选中材料点「确认交付」";
         } else if (selectedRows.size() == 1) {
             Board.Row selected = selectedRows.get(0);
             String names = selected.claims().isEmpty()
@@ -752,8 +921,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
 
         List<Board.Row> rows = this.currentRows();
         if (rows.isEmpty()) {
-            this.barHeight = 0;
-            this.scrollDragging = false;
+            this.resetDrag();
             this.line(ctx, font, x + 5, y + 6,
                     this.containerView
                             ? "这份任务还没有容器填充物"
@@ -770,10 +938,11 @@ public final class StockpileScreen extends GuiCompat.Panel {
         String mine = this.myName();
         Board.Row hovered = null;
         // 正在框选时，先把「会被框到」的行标出来
-        int[] bandRange = this.bandSelecting
-                ? RowBand.range(this.bandStartY, this.bandCurrentY, y, scroll,
+        int bandStartY = this.bandStart == null ? 0 : this.bandStart.screenY(y, scroll);
+        int[] bandRange = this.bandStart != null
+                ? RowBand.range(bandStartY, this.bandCurrentY, y, scroll,
                 ITEM_ROW_HEIGHT, rows.size())
-                : new int[]{-1, -1};
+                : null;
         ctx.enableScissor(x + 1, y + 1, x + width - 1, y + height - 1);
         int firstRow = Math.max(0, scroll / ITEM_ROW_HEIGHT - 1);
         int rowY = y + 2 + firstRow * ITEM_ROW_HEIGHT - scroll;
@@ -782,7 +951,8 @@ public final class StockpileScreen extends GuiCompat.Panel {
             if (rowY + ITEM_ROW_HEIGHT >= y && rowY <= y + height) {
                 boolean selected = this.selection().contains(row.id());
                 boolean inBand = RowBand.covers(bandRange, rowIndex);
-                boolean hovering = mouseX >= x && mouseX <= x + width
+                boolean hovering = this.bandStart == null && !this.scrollDragging
+                        && mouseX >= x && mouseX < x + width - 6 && mouseY >= y + 2 && mouseY < y + height - 2
                         && mouseY >= rowY && mouseY < rowY + ITEM_ROW_HEIGHT;
                 if (selected) {
                     ctx.fill(x + 1, rowY, x + width - 1, rowY + ITEM_ROW_HEIGHT, COLOR_ROW_SELECTED);
@@ -801,9 +971,9 @@ public final class StockpileScreen extends GuiCompat.Panel {
         ctx.disableScissor();
 
         // 橡皮筋本体
-        if (this.bandSelecting) {
-            int bandTop = Math.max(y + 1, Math.min(this.bandStartY, this.bandCurrentY));
-            int bandBottom = Math.min(y + height - 1, Math.max(this.bandStartY, this.bandCurrentY));
+        if (this.bandStart != null) {
+            int bandTop = Math.max(y + 1, Math.min(bandStartY, this.bandCurrentY));
+            int bandBottom = Math.min(y + height - 1, Math.max(bandStartY, this.bandCurrentY));
             if (bandBottom > bandTop) {
                 ctx.fill(x + 1, bandTop, x + width - 1, bandBottom, 0x30FFD479);
                 ctx.outline(x + 1, bandTop, width - 2, bandBottom - bandTop, COLOR_ACCENT);
@@ -827,103 +997,22 @@ public final class StockpileScreen extends GuiCompat.Panel {
             this.scrollRange = Math.max(0, contentHeight - area);
             ctx.fill(this.barLeft, this.barTop, this.barRight, this.barTop + this.barHeight, 0xFFAAAAAA);
         } else {
+            this.scrollDragging = false;
             this.barHeight = 0;
         }
     }
 
-    /** 图标：普通物品图标（填充物由服务端下发，客户端不再还原 NBT）。 */
+    /** HUD 与备货板共享当前任务的样本，滚动到该行时才还原带内容的图标。 */
     private ItemStack iconFor(String itemId, Item item) {
-        ItemStack sample = this.fillIcon(itemId);
-        if (sample != null && !sample.isEmpty()) {
-            return sample;
+        if (this.containerView) {
+            ItemStack sample = HudFillIcons.icon(BoardCache.board(), itemId);
+            if (sample != null && !sample.isEmpty()) return sample;
         }
         return item == null ? ItemStack.EMPTY : new ItemStack(item);
     }
 
-    /** 行的显示名：填充物带内容物时写成「潜影盒（木头）」。 */
     private String rowDisplayName(String itemId) {
-        String base = cn.materialstockpile.util.ItemSignature.baseId(itemId);
-        String name = ItemIds.displayName(base);
-        String suffix = this.variantSuffix(itemId);
-        return suffix.isEmpty() ? name : name + "（" + suffix + "）";
-    }
-
-    /** 品种键的内容物简称：取样本里第一件东西的名字；空盒子/没有样本返回空串。 */
-    private String variantSuffix(String itemId) {
-        if (!cn.materialstockpile.util.ItemSignature.hasVariant(itemId)) {
-            return "";
-        }
-        ItemStack sample = this.fillIcon(itemId);
-        if (sample == null || sample.isEmpty()) {
-            return "";
-        }
-        try {
-            net.minecraft.world.item.component.ItemContainerContents contents =
-                    sample.get(net.minecraft.core.component.DataComponents.CONTAINER);
-            if (contents == null) {
-                return "";
-            }
-            for (net.minecraft.world.item.ItemStackTemplate template : contents.nonEmptyItems()) {
-                if (template == null) {
-                    continue;
-                }
-                return ItemIds.displayName(net.minecraft.core.registries.BuiltInRegistries.ITEM
-                        .getKey(template.item().value()).toString());
-            }
-        } catch (Throwable ignored) {
-            // 拿不到就不写后缀
-        }
-        return "";
-    }
-
-    /** 取服务端样本还原出来的图标（按任务缓存；没有就返回 null）。 */
-    private ItemStack fillIcon(String itemId) {
-        if (!this.containerView) {
-            return null;
-        }
-        Board board = BoardCache.board();
-        String taskId = board.id + "|" + board.fillSamples.hashCode();
-        if (!taskId.equals(this.fillIconsFor)) {
-            this.fillIconsFor = taskId;
-            this.fillIcons = parseFillIcons(board);
-        }
-        return this.fillIcons.get(itemId);
-    }
-
-    /** 把服务端下发的 SNBT 样本解析成物品栈（带内容物，原版就能画出装满的潜影盒）。 */
-    private static java.util.Map<String, ItemStack> parseFillIcons(Board board) {
-        java.util.Map<String, ItemStack> icons = new java.util.HashMap<>();
-        if (board.fillSamples.isEmpty()) {
-            return icons;
-        }
-        net.minecraft.core.RegistryAccess registries = null;
-        try {
-            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-            if (mc.level != null) {
-                registries = mc.level.registryAccess();
-            }
-        } catch (Throwable ignored) {
-            // 没世界就只能画普通图标
-        }
-        for (java.util.Map.Entry<String, String> entry : board.fillSamples.entrySet()) {
-            try {
-                net.minecraft.nbt.CompoundTag tag =
-                        net.minecraft.nbt.TagParser.parseCompoundFully(entry.getValue());
-                if (registries == null) {
-                    continue;
-                }
-                com.mojang.serialization.DynamicOps<net.minecraft.nbt.Tag> ops =
-                        net.minecraft.resources.RegistryOps.create(
-                                net.minecraft.nbt.NbtOps.INSTANCE, registries);
-                ItemStack stack = ItemStack.CODEC.parse(ops, tag).result().orElse(ItemStack.EMPTY);
-                if (!stack.isEmpty()) {
-                    icons.put(entry.getKey(), stack);
-                }
-            } catch (Throwable ignored) {
-                // 坏样本就当没有
-            }
-        }
-        return icons;
+        return this.containerView ? HudFillIcons.label(BoardCache.board(), itemId) : ItemIds.displayName(itemId);
     }
 
     private void drawItemRow(GuiContext ctx, Font font, int x, int rowY, int width, Board.Row row, String mine) {
@@ -935,13 +1024,16 @@ public final class StockpileScreen extends GuiCompat.Panel {
 
         int rightEdge = x + width - 6;
         boolean ignored = this.ignoredInMode(row.id());
+        var areaStatus = BoardCache.board().region(this.containerView);
+        boolean pending = areaStatus.hasBox() && (!areaStatus.loaded() || areaStatus.scanPercent() < 100);
+        String completion = pending ? (areaStatus.loaded() ? "核对中" : "上次") : row.carried() > 0 ? "随身齐" : "✓";
         String missingText = ignored ? "已忽略"
-                : (row.done() ? "✓" : "缺 " + MaterialAmounts.count(row.id(), row.missing()));
+                : (row.done() ? completion : "缺 " + MaterialAmounts.count(row.id(), row.missing()));
         int missingWidth = font.width(missingText);
         ctx.drawString(font, missingText, rightEdge - missingWidth, rowY + 4,
-                ignored ? COLOR_MUTED : (row.done() ? COLOR_GOOD : COLOR_BAD), false);
+                ignored || pending ? COLOR_MUTED : (row.done() ? COLOR_GOOD : COLOR_BAD), false);
 
-        String countText = ItemIds.count(row.got()) + "/" + MaterialAmounts.count(row.id(), row.need());
+        String countText = ItemIds.count(row.progressCount()) + "/" + MaterialAmounts.count(row.id(), row.need());
         int countWidth = font.width(countText);
         int countX = rightEdge - missingWidth - 10 - countWidth;
         ctx.drawString(font, countText, countX, rowY + 4, COLOR_MUTED, false);
@@ -972,10 +1064,13 @@ public final class StockpileScreen extends GuiCompat.Panel {
     /** 悬停显示完整认领明细（列表里放不下的名字在这儿能看全）。 */
     private void drawItemTooltip(GuiContext ctx, int mouseX, int mouseY, Board.Row row) {
         List<String> lines = new ArrayList<>();
-        lines.add(ItemIds.displayName(row.id()));
+        lines.add(this.rowDisplayName(row.id()));
         if (ClientConfig.get().countCarried) {
             lines.add("仓库分配 " + MaterialAmounts.count(row.id(), row.stored())
                     + "　背包计入 " + MaterialAmounts.count(row.id(), row.carried()));
+            if (!this.ignoredInMode(row.id()) && !row.done() && row.claimBy(this.myName()) <= 0) {
+                lines.add("你未认领这一项，背包不计入进度");
+            }
         }
         int factor = BoardCache.board().multiplier;
         if (factor > 1) lines.add("单份 " + MaterialAmounts.count(row.id(), row.need() / factor) + " × " + factor);
@@ -989,6 +1084,11 @@ public final class StockpileScreen extends GuiCompat.Panel {
         if (row.claims().isEmpty()) {
             lines.add("还没人认领");
         } else {
+            if (BoardCache.board().supportsTracking) {
+                String me = this.myName();
+                if (row.claimBy(me) > 0) lines.add("本人已交 " + MaterialAmounts.count(row.id(), row.deliveredBy(me))
+                        + "　待交 " + MaterialAmounts.count(row.id(), row.outstandingBy(me)));
+            }
             lines.add("认领明细：");
             lines.addAll(ClaimText.lines(row.claims(), row.id()));
             lines.add("认领合计 " + MaterialAmounts.count(row.id(), row.claimTotal())
@@ -1015,6 +1115,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        this.syncTaskPage();
         if (super.mouseClicked(event, doubleClick)) {
             return true;
         }
@@ -1025,7 +1126,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
         int my = (int) event.y();
         int top = this.panelTop();
         int bottom = this.panelBottom();
-        if (my < top || my > bottom) {
+        if (bottom - top < 40 || my < top + 2 || my >= bottom - 2) {
             return false;
         }
 
@@ -1050,9 +1151,8 @@ public final class StockpileScreen extends GuiCompat.Panel {
         int itemX = this.itemPanelLeft();
         if (mx >= itemX && mx <= itemX + this.itemPanelWidth()) {
             // Shift + 拖动 = 橡皮筋框选（在 mouseReleased 里落地）
-            if (GuiBase.isShiftDown()) {
-                this.bandSelecting = true;
-                this.bandStartY = my;
+            if (GuiBase.isShiftDown() && !this.currentRows().isEmpty()) {
+                this.bandStart = RowBand.start(my, top, this.scrolls.get(this.containerView));
                 this.bandCurrentY = my;
                 this.status = "拖动框选材料…";
                 return true;
@@ -1071,7 +1171,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
                     this.barHeight, this.scrollRange), this.scrollRange);
             return true;
         }
-        if (this.bandSelecting) {
+        if (this.bandStart != null) {
             this.bandCurrentY = (int) event.y();
             return true;
         }
@@ -1080,25 +1180,26 @@ public final class StockpileScreen extends GuiCompat.Panel {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
-        if (this.scrollDragging) {
+        this.syncTaskPage();
+        if (event.button() == 0 && this.scrollDragging) {
             this.scrollDragging = false;
             return true;
         }
-        if (this.bandSelecting) {
-            this.bandSelecting = false;
-            this.applyBandSelection();
+        if (event.button() == 0 && this.bandStart != null) {
+            this.applyBandSelection((int) event.y());
+            this.bandStart = null;
             return true;
         }
         return super.mouseReleased(event);
     }
 
     /** 框选落地：把拖拽盖住的行都加进选择（已经在里面的不重复加）。 */
-    private void applyBandSelection() {
+    private void applyBandSelection(int endY) {
         List<Board.Row> rows = this.currentRows();
         int scroll = this.scrolls.get(this.containerView);
-        int[] range = RowBand.range(this.bandStartY, this.bandCurrentY,
-                this.panelTop(), scroll,
-                ITEM_ROW_HEIGHT, rows.size());
+        int top = this.panelTop();
+        int[] range = RowBand.range(this.bandStart.screenY(top, scroll), endY,
+                top, scroll, ITEM_ROW_HEIGHT, rows.size());
         java.util.LinkedHashSet<String> selection = this.selection();
         String mode = this.modeName();
         if (range[0] < 0) {
@@ -1159,7 +1260,7 @@ public final class StockpileScreen extends GuiCompat.Panel {
         }
         int top = this.panelTop();
         int bottom = this.panelBottom();
-        if (mouseY < top || mouseY > bottom) {
+        if (bottom - top < 40 || mouseY < top || mouseY > bottom) {
             return false;
         }
         int left = this.contentLeft();
@@ -1167,8 +1268,9 @@ public final class StockpileScreen extends GuiCompat.Panel {
             this.taskScroll = Math.max(0, this.taskScroll - (int) Math.round(scrollY * TASK_ROW_HEIGHT * 2));
         } else if (mouseX >= this.itemPanelLeft()
                 && mouseX <= this.itemPanelLeft() + this.itemPanelWidth()) {
+            if (this.barHeight == 0 || this.scrollDragging) return false;
             this.scrolls.set(this.containerView, this.scrolls.get(this.containerView)
-                    - (int) Math.round(scrollY * ITEM_ROW_HEIGHT * 2), this.barHeight > 0 ? this.scrollRange : 0);
+                    - (int) Math.round(scrollY * ITEM_ROW_HEIGHT * 2), this.scrollRange);
         } else {
             return false;
         }

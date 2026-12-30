@@ -385,9 +385,9 @@ public final class LitematicaBridge {
 
     /**
      * 把 Litematica 当前选区（框选的一片箱子）做成某份任务的仓库区域报文。
-     * 选区有多个子区域时取它们的并集。
+     * 分仓时只读取选中的子区域，避免两个仓库之间的箱子也被框进去。
      */
-    public static Outcome buildRegion(String taskId) {
+    public static Outcome buildRegion(String taskId, String list) {
         if (!available()) {
             return Outcome.error("没装 Litematica / MaLiLib，没法读选区。");
         }
@@ -406,6 +406,11 @@ public final class LitematicaBridge {
                 return Outcome.error("当前选区还没有框住任何东西。");
             }
 
+            if (list != null && boxes.size() > 1) {
+                Box active = selection.getSelectedSubRegionBox();
+                if (active == null) return Outcome.error("有多个子区域，请先在投影选区中选中本页的仓库。");
+                boxes = List.of(active);
+            }
             int minX = Integer.MAX_VALUE;
             int minY = Integer.MAX_VALUE;
             int minZ = Integer.MAX_VALUE;
@@ -437,7 +442,7 @@ public final class LitematicaBridge {
             }
 
             String dim = minecraft.level.dimension().identifier().toString();
-            return Outcome.ok(ClientOps.region(taskId, dim, new int[]{minX, minY, minZ, maxX, maxY, maxZ}), taskId);
+            return Outcome.ok(ClientOps.region(taskId, list, dim, new int[]{minX, minY, minZ, maxX, maxY, maxZ}), taskId);
         } catch (Throwable t) {
             return Outcome.error("读选区时出错：" + t);
         }

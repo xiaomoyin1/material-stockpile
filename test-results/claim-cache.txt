@@ -1,0 +1,35 @@
+[PASS] no player yet
+[PASS] viewer excluded
+[PASS] identity switch applies own claim without version change
+[PASS] release clears the carried view
+[PASS] partial claim with same inventory version
+[PASS] full claim with same inventory version
+[PASS] identical packet reuses view
+[PASS] identical packet still reconciles inventory
+[PASS] excess items do not invalidate the sorted list
+[PASS] broken row never replaces complete snapshot
+[PASS] unexpected packet leaves board untouched
+[PASS] config off
+[PASS] config on
+[PASS] inventory changed
+[PASS] periodic reconciliation
+[PASS] switch to non-claimant resets prior view
+[PASS] other task does not inherit prior claim
+[PASS] reselecting same task after reset restores cached data
+[PASS] reconnect with identical packet restores state
+[PASS] disconnect clears task
+[PASS] dual region status retained when own inventory is applied
+[PASS] fill region became loaded without changing tab or items
+[PASS] legacy task has no separate region and starts on building tab
+[PASS] returning to the task restores selected fill region
+[PASS] disconnect resets current tab
+[PASS] 6000 building + 6000 fill rows have correct totals
+[PASS] 100 unchanged progress and summary lookups, zero material row reads
+[PASS] original uncached summary expression visits 84000 rows for 6000+6000
+[PASS] initial handshake includes both revisions
+[PASS] patch merges delivery, redoes own bag and removes obsolete fields
+[PASS] duplicate delta, stale snapshot, heartbeat and locations do not replace current view
+[PASS] version gap requests one repair without destroying current view
+[PASS] full snapshot repairs version gap
+[PASS] deleting a task can fall back to another older snapshot
+[PASS] disconnect clears both revisions

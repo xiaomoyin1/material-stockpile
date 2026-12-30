@@ -13,6 +13,17 @@ public final class RowBand {
     private RowBand() {
     }
 
+    /** 按下时固定列表内容坐标。滚轮移动列表后，框选起点仍跟随原来的那一行。 */
+    public record Anchor(int contentY) {
+        public int screenY(int listTop, int scrollOffset) {
+            return listTop + CONTENT_INSET + contentY - scrollOffset;
+        }
+    }
+
+    public static Anchor start(int screenY, int listTop, int scrollOffset) {
+        return new Anchor(screenY - listTop - CONTENT_INSET + scrollOffset);
+    }
+
     /**
      * @return {@code {first, last}}（含两端）；没覆盖到任何行时返回 {@code {-1, -1}}
      */

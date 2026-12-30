@@ -1,7 +1,5 @@
 package cn.materialstockpile.util;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -32,7 +30,7 @@ import net.minecraft.world.item.Item;
  */
 public final class ContainerNeeds {
     /** 潜影盒嵌套深度上限。 */
-    public static final int MAX_DEPTH = 3;
+    public static final int MAX_DEPTH = ItemSignature.MAX_DEPTH;
     /** NBT 遍历深度上限，防止超深结构卡住。 */
     public static final int MAX_NBT_DEPTH = 10;
 
@@ -54,7 +52,7 @@ public final class ContainerNeeds {
         if (blockEntity == null || out == null) {
             return;
         }
-        walk(blockEntity, out, samples, 0, false);
+        walk(blockEntity, out, samples, 0, false, 0);
     }
 
     /** {@code Items} 列表：每项 {@code {slot, item}}（老格式直接是物品标签）。 */
@@ -64,13 +62,18 @@ public final class ContainerNeeds {
 
     public static void countItems(ListTag items, Map<String, Integer> out,
                                   Map<String, CompoundTag> samples) {
+        countItems(items, out, samples, 0);
+    }
+
+    private static void countItems(ListTag items, Map<String, Integer> out,
+                                   Map<String, CompoundTag> samples, int itemDepth) {
         if (items == null || out == null) {
             return;
         }
         for (int i = 0; i < items.size(); i++) {
             Tag element = items.get(i);
             if (element instanceof CompoundTag entry) {
-                walk(entry, out, samples, 0, true);
+                walk(entry, out, samples, 0, true, itemDepth);
             }
         }
     }
@@ -91,7 +94,7 @@ public final class ContainerNeeds {
         }
         int count = readCount(stack);
         // 有内容物的按品种键分开：装了木头的潜影盒和空潜影盒不是同一行
-        String signature = signatureOf(stack);
+        String signature = signatureOf(stack, 0);
         String key = signature == null ? id : id + ItemSignature.SEPARATOR + signature;
         if (count > 0) {
             out.merge(key, count, ContainerNeeds::addCapped);
@@ -109,9 +112,9 @@ public final class ContainerNeeds {
         // 2) 老版：components.{"minecraft:container":{content:[{slot, item}]}}
         Tag containerTag = components.get("minecraft:container");
         if (containerTag instanceof ListTag containerList) {
-            countItems(containerList, out, samples);
+            countItems(containerList, out, samples, depth + 1);
         } else if (containerTag instanceof CompoundTag containerCompound) {
-            countItems(containerCompound.getListOrEmpty("content"), out, samples);
+            countItems(containerCompound.getListOrEmpty("content"), out, samples, depth + 1);
         }
         // 收纳袋：直接就是一串物品
         ListTag bundle = components.getListOrEmpty("minecraft:bundle_contents");
@@ -128,17 +131,17 @@ public final class ContainerNeeds {
     // ------------------------------------------------------------------
 
     private static void walk(Tag tag, Map<String, Integer> out, Map<String, CompoundTag> samples,
-                             int depth, boolean insideSlots) {
+                             int depth, boolean insideSlots, int itemDepth) {
         if (tag == null || depth > MAX_NBT_DEPTH) {
             return;
         }
         if (tag instanceof CompoundTag compound) {
             if (isItemStack(compound, insideSlots)) {
-                countStack(compound, out, samples, 0);
+                countStack(compound, out, samples, itemDepth);
                 return;
             }
             for (String key : compound.keySet()) {
-                walk(compound.get(key), out, samples, depth + 1, insideSlots || isSlotListKey(key));
+                walk(compound.get(key), out, samples, depth + 1, insideSlots || isSlotListKey(key), itemDepth);
             }
             return;
         }
@@ -146,7 +149,7 @@ public final class ContainerNeeds {
             for (int i = 0; i < list.size(); i++) {
                 Tag element = list.get(i);
                 boolean slots = element instanceof CompoundTag entry && entry.contains("slot");
-                walk(element, out, samples, depth + 1, insideSlots || slots);
+                walk(element, out, samples, depth + 1, insideSlots || slots, itemDepth);
             }
         }
     }
@@ -199,27 +202,27 @@ public final class ContainerNeeds {
     // 品种签名（必须和 ItemSignature 的算法一致）
     // ------------------------------------------------------------------
 
-    private static String signatureOf(CompoundTag stack) {
-        if (stack == null || !stack.contains("components")) {
+    private static String signatureOf(CompoundTag stack, int depth) {
+        if (depth >= MAX_DEPTH || stack == null || !stack.contains("components")) {
             return null;
         }
         CompoundTag components = stack.getCompoundOrEmpty("components");
         List<String> parts = new ArrayList<>();
         Tag containerTag = components.get("minecraft:container");
         if (containerTag instanceof ListTag list) {
-            collectParts(list, parts);
+            collectParts(list, parts, depth);
         } else if (containerTag instanceof CompoundTag compound) {
-            collectParts(compound.getListOrEmpty("content"), parts);
+            collectParts(compound.getListOrEmpty("content"), parts, depth);
         }
-        collectParts(components.getListOrEmpty("minecraft:bundle_contents"), parts);
+        collectParts(components.getListOrEmpty("minecraft:bundle_contents"), parts, depth);
         if (parts.isEmpty()) {
             return null;
         }
         parts.sort(String::compareTo);
-        return sha1Hex(String.join(";", parts)).substring(0, 8);
+        return ItemSignature.contentId(parts);
     }
 
-    private static void collectParts(ListTag items, List<String> parts) {
+    private static void collectParts(ListTag items, List<String> parts, int depth) {
         for (int i = 0; i < items.size(); i++) {
             if (!(items.get(i) instanceof CompoundTag entry)) {
                 continue;
@@ -230,25 +233,11 @@ public final class ContainerNeeds {
                 continue;
             }
             String text = childId + "*" + readCount(child);
-            String nested = signatureOf(child);
+            String nested = signatureOf(child, depth + 1);
             if (nested != null) {
                 text = text + "(" + nested + ")";
             }
             parts.add(text);
-        }
-    }
-
-    private static String sha1Hex(String text) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-1");
-            byte[] bytes = digest.digest(text.getBytes(StandardCharsets.UTF_8));
-            StringBuilder builder = new StringBuilder();
-            for (byte value : bytes) {
-                builder.append(String.format(Locale.ROOT, "%02x", value));
-            }
-            return builder.toString();
-        } catch (Throwable t) {
-            return Integer.toHexString(text.hashCode());
         }
     }
 

@@ -36,6 +36,11 @@ public final class QuickCraftBridge {
     private static boolean reflectionBroken;
     private static boolean warned;
 
+    // 可见性查询和请求合并共用计划，背包、选页或两个收集开关变化时才重新统计。
+    private record Plan(java.lang.ref.WeakReference<Board> source, String player, boolean fill,
+                        boolean currentPage, boolean onlyMine, Map<String, Integer> targets) {}
+    private static Plan lastPlan;
+
     private QuickCraftBridge() {
     }
 
@@ -53,8 +58,23 @@ public final class QuickCraftBridge {
             return false;
         }
         Board board = BoardCache.board();
-        return board != null && !board.isEmpty() && !BoardCache.warehouseTargets().isEmpty()
-                && (CollectDemand.hasDemand(board.visibleRows()) || CollectDemand.hasDemand(board.fillVisibleRows()));
+        return board != null && !board.isEmpty() && !targets(board).isEmpty();
+    }
+
+    private static Map<String, Integer> targets(Board board) {
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null || mc.player == null || !board.id.equals(BoardCache.selectedId())) return Map.of();
+        String player = mc.player.getName().getString();
+        boolean fill = BoardCache.fillPageSelected();
+        ClientConfig config = ClientConfig.get();
+        Plan plan = lastPlan;
+        if (plan == null || plan.source().get() != board || plan.fill() != fill || !plan.player().equals(player)
+                || plan.currentPage() != config.collectCurrentPage || plan.onlyMine() != config.collectOnlyMyClaims) {
+            var next = CollectDemand.collectTargets(board, player, fill, config.collectCurrentPage, config.collectOnlyMyClaims);
+            lastPlan = plan = new Plan(new java.lang.ref.WeakReference<>(board), player, fill,
+                    config.collectCurrentPage, config.collectOnlyMyClaims, next);
+        }
+        return plan.targets();
     }
 
     /**
@@ -71,7 +91,7 @@ public final class QuickCraftBridge {
             if (board == null || board.isEmpty()) {
                 return;
             }
-            appendTargets(requests, board, BoardCache.warehouseTargets());
+            appendTargets(requests, board, targets(board));
         } catch (Throwable t) {
             warnOnce(t);
         }
@@ -81,8 +101,7 @@ public final class QuickCraftBridge {
     static void appendTargets(List<Object> requests, Board board, Map<String, Integer> targets) throws Exception {
         if (targets.isEmpty() || !ensureReflection()) return;
         Map<String, Integer> remaining = new LinkedHashMap<>(targets);
-        // 背包已满足的项目不占用本轮 64 项额度，仍将原始目标传给 QuickCraft。
-        remaining.keySet().retainAll(CollectDemand.warehouseTargets(board).keySet());
+        // collectTargets 已排除背包备齐的目标，保留原始数量供 QuickCraft 扣一次背包。
         for (Object request : requests) {
             if (request == null || !stackGetter.getDeclaringClass().isInstance(request)) continue;
             ItemStack stack = (ItemStack) stackGetter.invoke(request);
@@ -91,9 +110,7 @@ public final class QuickCraftBridge {
             String key = cn.materialstockpile.util.ItemSignature.keyOf(stack);
             remaining.computeIfPresent(key, (id, count) -> Math.max(0, count - existing));
         }
-        int added = 0;
         for (var entry : remaining.entrySet()) {
-            if (added >= CollectDemand.MAX_ITEMS) break;
             if (entry.getValue() <= 0) continue;
             String key = entry.getKey();
             ItemStack template;
@@ -108,7 +125,6 @@ public final class QuickCraftBridge {
                 template = new ItemStack(item);
             }
             requests.add(requestConstructor.newInstance(template, entry.getValue()));
-            added++;
         }
     }
 

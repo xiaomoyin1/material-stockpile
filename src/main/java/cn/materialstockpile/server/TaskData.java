@@ -51,8 +51,64 @@ public final class TaskData {
     // ---- 运行期 ----
     public final transient Map<String, Integer> stored = new HashMap<>();
     public final transient WarehouseIndex scan = new WarehouseIndex();
+    // 原始坐标保留给建筑仓或旧版共享仓。null 表示共享，unbound 表示独立但尚未绑定。
+    private Board.Region fillRegion;
+    // 共享仓的两页只使用 buildingLock。玩家 UUID 只保存在服务端，客户端只接收显示名。
+    private record BindingLock(java.util.UUID owner, String name) {
+        JsonObject save() {
+            JsonObject data = new JsonObject();
+            data.addProperty("owner", owner.toString());
+            data.addProperty("name", name);
+            return data;
+        }
+
+        static BindingLock read(JsonObject root, String key) {
+            if (!root.has(key) || !root.get(key).isJsonObject()) return null;
+            var saved = root.getAsJsonObject(key);
+            try {
+                var uuid = java.util.UUID.fromString(stringOr(saved, "owner", ""));
+                String name = stringOr(saved, "name", "");
+                return new BindingLock(uuid, name.isBlank() ? "未知玩家" : name);
+            } catch (IllegalArgumentException malformed) {
+                // 记录损坏时保留保护，允许管理员解锁。
+                return new BindingLock(new java.util.UUID(0, 0), "未知玩家");
+            }
+        }
+    }
+    private BindingLock buildingLock, fillLock;
+    private long lockRevision;
+    public final transient WarehouseIndex fillScan = new WarehouseIndex(true);
+    public final transient Map<String, Integer> fillStored = new HashMap<>();
     public transient long lastScanMillis;
     public transient boolean dirty;
+    public transient boolean contributionsDirty;
+    private final DeliveryLedger building = new DeliveryLedger();
+    private final DeliveryLedger filling = new DeliveryLedger();
+
+    private DeliveryLedger ledger(String list) { return isFillList(list) ? filling : building; }
+    public WarehouseIndex index(boolean fill) { return fill && separateRegions() ? fillScan : scan; }
+    public int deliveredBy(String list, String item, String player) { return ledger(list).paid(item, player); }
+
+    private int outstandingTotal(String list, String item) {
+        return claimedTotal(list, item) - ledger(list).paidTotal(item);
+    }
+
+    /** 一次只确认本页、本物品、本人的剩余份额，且不得超出实际可分配的入库。 */
+    public int confirmDelivery(String list, String item, String player) {
+        if (!LIST_BLOCK.equals(list) && !LIST_FILL.equals(list)) return 0;
+        if (!index(isFillList(list)).settled()) return 0;
+        return credit(list, item, player, Integer.MAX_VALUE);
+    }
+
+    private int credit(String list, String item, String player, int max) {
+        if (ignoredOf(list).contains(item)) return 0;
+        int n = ledger(list).credit(item, player, claimedBy(list, item, player), allocated(list, item), max);
+        if (n > 0) {
+            version++;
+            dirty = contributionsDirty = true;
+        }
+        return n;
+    }
 
     /** 两套收集模式：建筑材料 / 容器填充物。 */
     public static final String LIST_BLOCK = "block";
@@ -82,6 +138,10 @@ public final class TaskData {
         this.fillClaims.keySet().retainAll(this.fillRequired.keySet());
         this.ignored.retainAll(this.required.keySet());
         this.fillIgnored.retainAll(this.fillRequired.keySet());
+        building.retain(claims.keySet());
+        filling.retain(fillClaims.keySet());
+        building.rebase();
+        filling.rebase();
         invalidateScan();
         this.version++;
         return null;
@@ -96,6 +156,9 @@ public final class TaskData {
         this.fillRequired.replaceAll((key, n) -> n / previous * factor);
         this.multiplier = factor;
         this.manualMultiplier = true;
+        if (!separateRegions() && previous != factor) {
+            for (String id : fillRequired.keySet()) if (required.containsKey(id)) resetAllocation(id);
+        }
         this.version++;
         return null;
     }
@@ -113,7 +176,7 @@ public final class TaskData {
                 if (target > MAX_NEED) {
                     return entry.getKey() + " 超过单项上限，最多可设 " + MAX_NEED / (n / previous) + " 倍。";
                 }
-                if (claimedTotal(list, entry.getKey()) > target) {
+                if (outstandingTotal(list, entry.getKey()) > target) {
                     return entry.getKey() + " 已认领量超过新目标，请先取消多余认领。";
                 }
             }
@@ -159,8 +222,12 @@ public final class TaskData {
         return sum;
     }
 
-    /** 同一个物品同时列在两页时，先满足建筑，余量给填充物。 */
+    /** 分仓独立计数。只有共享仓需要先分配建筑、再把余量给填充。 */
     private int allocated(String list, String id) {
+        if (separateRegions()) {
+            var inventory = isFillList(list) ? fillStored : stored;
+            return Math.max(0, inventory.getOrDefault(id, 0));
+        }
         int count = Math.max(0, this.stored.getOrDefault(id, 0));
         if (!this.fillRequired.containsKey(id) || !this.required.containsKey(id)) return count;
         int block = this.ignored.contains(id) ? 0
@@ -280,14 +347,13 @@ public final class TaskData {
         if (playerName == null || playerName.isBlank()) {
             return "拿不到玩家名";
         }
-        int wanted = Math.max(0, Math.min(amount, MAX_CLAIM));
+        int wanted = Math.max(deliveredBy(list, itemId, playerName), Math.min(amount, MAX_CLAIM));
         int mine = this.claimedBy(list, itemId, playerName);
-        int others = this.claimedTotal(list, itemId) - mine;
+        int outstanding = outstandingTotal(list, itemId);
         int missing = Math.max(0, need - allocated(list, itemId));
-        // 旧的分工允许随时撤销。多人同时提交时，以最新一轮的仓库缺口为准。
-        if (wanted > mine && (long) others + wanted > missing) {
-            return String.format("当前还缺 %d，别人已认领 %d，你还能增加 %d",
-                    missing, others, Math.max(0, missing - others - mine));
+        if (wanted > mine && (long) outstanding + wanted - mine > missing) {
+            return String.format("当前还缺 %d，已分配待交 %d，你还能增加 %d",
+                    missing, outstanding, Math.max(0, missing - outstanding));
         }
 
         LinkedHashMap<String, LinkedHashMap<String, Integer>> claimMap = claimsOf(list);
@@ -297,9 +363,11 @@ public final class TaskData {
                 byPlayer.remove(playerName);
                 if (byPlayer.isEmpty()) {
                     claimMap.remove(itemId);
+                    ledger(list).remove(itemId);
                 }
             }
         } else {
+            ledger(list).start(itemId, index(isFillList(list)).settled() ? allocated(list, itemId) : -1);
             claimMap.computeIfAbsent(itemId, key -> new LinkedHashMap<>()).put(playerName, wanted);
         }
         this.version++;
@@ -323,20 +391,71 @@ public final class TaskData {
         java.util.Set<String> skip = ignoredOf(list);
         boolean changed = ignore ? skip.add(itemId) : skip.remove(itemId);
         if (changed) {
+            if (!separateRegions()) resetAllocation(itemId);
+            else resetAllocation(list, itemId);
             this.version++;
         }
         return changed;
     }
 
-    /** 扫出来的数字变了就抬版本号，顺便标记要给客户端重推。 */
-    public void replaceStored(Map<String, Integer> newStored) {
-        if (newStored.equals(this.stored)) {
-            return;
+    private void resetAllocation(String id) {
+        resetAllocation(LIST_BLOCK, id);
+        resetAllocation(LIST_FILL, id);
+    }
+
+    private void resetAllocation(String list, String id) {
+        ledger(list).rebase(id, index(isFillList(list)).settled() ? allocated(list, id) : -1);
+    }
+
+    public void replaceStored(Map<String, Integer> newStored) { replaceStored(false, newStored); }
+    public void replaceStored(boolean fill, Map<String, Integer> newStored) {
+        publishInventory(fill, newStored, Map.of());
+    }
+
+    // 只在扫描器发布完整一批库存时确认。双仓同种分别算，共享仓先分配给建筑。
+    void publishInventory(boolean fill, Map<String,Integer> counts,
+                          Map<String, LinkedHashMap<String,Integer>> deposits) {
+        Map<String,Integer> inventory = fill ? fillStored : stored;
+        Map<String,Integer> previous = new HashMap<>();
+        for (var item : deposits.keySet()) previous.put(item, inventory.getOrDefault(item, 0));
+        if (!inventory.equals(counts)) {
+            inventory.clear();
+            inventory.putAll(counts);
+            version++;
+            dirty = true;
         }
-        this.stored.clear();
-        this.stored.putAll(newStored);
-        this.version++;
-        this.dirty = true;
+        if (!fill) reconcile(LIST_BLOCK);
+        if (fill || !separateRegions()) reconcile(LIST_FILL);
+        deposits.forEach((item, byPlayer) -> {
+            int old = previous.get(item);
+            int available = Math.max(0, counts.getOrDefault(item, 0) - old);
+            if (available == 0) return;
+            long direct = 0;
+            for (int n : byPlayer.values()) direct += Math.max(0, n);
+            // 同批有人取出、其他来源补入，且无法确定实际留下的是哪一笔时，保留给人工确认。
+            if (direct == 0 || direct > available) return;
+            int blockRoom = fill || ignored.contains(item) ? 0 :
+                    Math.max(0, required.getOrDefault(item, 0) - old);
+            if (!separateRegions() && blockRoom > 0 && blockRoom < available
+                    && (direct != available || byPlayer.size() > 1)) return;
+            for (var entry : byPlayer.entrySet()) {
+                int added = entry.getValue();
+                if (added <= 0) continue;
+                int toBlock = Math.min(blockRoom, added);
+                if (toBlock > 0) credit(LIST_BLOCK, item, entry.getKey(), toBlock);
+                if ((fill || !separateRegions()) && added > toBlock)
+                    credit(LIST_FILL, item, entry.getKey(), added - toBlock);
+                blockRoom -= toBlock;
+                available -= added;
+                if (available == 0) break;
+            }
+        });
+    }
+
+    private void reconcile(String list) {
+        for (String id : claimsOf(list).keySet()) {
+            if (ledger(list).observe(id, allocated(list, id))) contributionsDirty = true;
+        }
     }
 
     /** 生成给客户端的详情。 */
@@ -347,6 +466,15 @@ public final class TaskData {
         board.name = this.name;
         board.fileName = this.fileName;
         board.hasBox = this.hasBox;
+        board.supportsRegions = true;
+        board.supportsTracking = true;
+        board.supportsLocks = true;
+        board.lockRevision = lockRevision;
+        board.buildingLockOwner = lockOwner(false);
+        board.fillLockOwner = separateRegions() ? lockOwner(true) : "";
+        if (separateRegions()) {
+            board.fillRegion = fillRegion.withStatus(!fillScan.waitingForChunk, StockpileScanner.percent(this, true));
+        }
         board.ignored.addAll(this.ignored);
         board.fillIgnored.addAll(this.fillIgnored);
         board.fillSamples.putAll(this.fillSamples);
@@ -361,7 +489,7 @@ public final class TaskData {
             LinkedHashMap<String, Integer> byPlayer = this.claims.get(itemId);
             if (byPlayer != null) {
                 for (Map.Entry<String, Integer> claim : byPlayer.entrySet()) {
-                    claims.add(new Board.Claim(claim.getKey(), claim.getValue()));
+                    claims.add(new Board.Claim(claim.getKey(), claim.getValue(), building.paid(itemId, claim.getKey())));
                 }
             }
             board.rows.add(new Board.Row(itemId, entry.getValue(), allocated(LIST_BLOCK, itemId), claims));
@@ -372,7 +500,7 @@ public final class TaskData {
             LinkedHashMap<String, Integer> byPlayer = this.fillClaims.get(itemId);
             if (byPlayer != null) {
                 for (Map.Entry<String, Integer> claim : byPlayer.entrySet()) {
-                    claims.add(new Board.Claim(claim.getKey(), claim.getValue()));
+                    claims.add(new Board.Claim(claim.getKey(), claim.getValue(), filling.paid(itemId, claim.getKey())));
                 }
             }
             board.fillRows.add(new Board.Row(itemId, entry.getValue(), allocated(LIST_FILL, itemId), claims));
@@ -380,39 +508,199 @@ public final class TaskData {
         return board;
     }
 
-    public void setBox(int[] raw) {
-        if (raw == null || raw.length < 6) {
-            return;
+    private static int[] normalize(int[] raw) {
+        int[] bounds = new int[6];
+        for (int i = 0; i < 3; i++) {
+            bounds[i] = Math.min(raw[i],raw[i+3]);
+            bounds[i+3] = Math.max(raw[i],raw[i+3]);
         }
-        int[] normalized = new int[6];
-        for (int axis = 0; axis < 3; axis++) {
-            int a = raw[axis];
-            int b = raw[axis + 3];
-            normalized[axis] = Math.min(a, b);
-            normalized[axis + 3] = Math.max(a, b);
-        }
-        this.box = normalized;
+        return bounds;
     }
 
-    /**
-     * 设置仓库区域并校验（服务端和客户端本地模式共用一份，别再各写一套）。
-     *
-     * @return 成功返回 true；框选为 0 格或超过上限时返回 false（此时 hasBox 保持原样）
-     */
+    public void setBox(int[] raw) {
+        if (raw != null && raw.length >= 6) box = normalize(raw);
+    }
+
+    public boolean separateRegions() {
+        return fillRegion != null;
+    }
+
+    /** 扫描器只注册真实区域，共享模式下不重复注册第二个索引。 */
+    public boolean hasRegion(boolean fill) {
+        return fill ? separateRegions() && fillRegion.hasBox() : hasBox;
+    }
+
+    public int[] regionBox(boolean fill) {
+        return fill && separateRegions() ? fillRegion.box() : box;
+    }
+
+    public String regionDim(boolean fill) {
+        return fill && separateRegions() ? fillRegion.dim() : dim;
+    }
+
+    private Board.Region location(boolean fill) {
+        return fill && separateRegions() ? fillRegion : new Board.Region(hasBox,dim,box,true,100);
+    }
+
+    private BindingLock bindingLock(boolean fill) {
+        return fill && separateRegions() ? fillLock : buildingLock;
+    }
+
+    public String lockOwner(boolean fill) {
+        var current = bindingLock(fill);
+        return current == null ? "" : current.name();
+    }
+
+    public boolean hasLockedRegion() { return buildingLock != null || fillLock != null; }
+
+    private void putLock(boolean fill, BindingLock lock) {
+        if (fill && separateRegions()) fillLock = lock;
+        else buildingLock = lock;
+    }
+
+    /** 只有绑定或锁操作才推进 lockRevision，日常清点和认领不会打断二次确认。 */
+    public String changeLock(JsonObject request, java.util.UUID actor, String name, boolean operator) {
+        String list = stringOr(request, "list", "");
+        if (!LIST_FILL.equals(list) && !LIST_BLOCK.equals(list)) return "请选择建筑材料或容器材料。";
+        boolean fill = isFillList(list);
+        Board.Region current = location(fill);
+        if (!current.hasBox()) return "请先绑定本页仓库。";
+        if (!id.equals(stringOr(request, "id", "")) || actor == null || name == null || name.isBlank())
+            return "任务或玩家信息无效。";
+        boolean lock;
+        try {
+            var target = Board.Region.read(request.getAsJsonObject("area"));
+            if (request.get("lockRev").getAsLong() != lockRevision
+                    || request.get("separate").getAsBoolean() != separateRegions()
+                    || !target.hasBox() || !target.dim().equals(current.dim())
+                    || !java.util.Arrays.equals(target.box(), current.box())) {
+                return "仓库绑定或锁定状态已变化，请重新确认。";
+            }
+            var desired = request.getAsJsonPrimitive("lock");
+            if (!desired.isBoolean()) return "锁定请求无效。";
+            lock = desired.getAsBoolean();
+        } catch (RuntimeException invalid) {
+            return "锁定请求不完整，请刷新后重试。";
+        }
+        var owner = bindingLock(fill);
+        if (lock && owner != null) return "仓库已由 " + owner.name() + " 锁定。";
+        if (!lock) {
+            if (owner == null) return "本页仓库尚未锁定。";
+            if (!operator && !actor.equals(owner.owner())) return "仅锁定人 " + owner.name() + " 或服务器管理员可解锁。";
+        }
+        putLock(fill, lock ? new BindingLock(actor, name) : null);
+        lockRevision++;
+        version++;
+        dirty = true;
+        return null;
+    }
+
+    private static boolean intersects(Board.Region a, Board.Region b) {
+        if (!a.hasBox() || !b.hasBox() || !a.dim().equals(b.dim())) return false;
+        for (int i = 0; i < 3; i++) {
+            if (a.box()[i] > b.box()[i+3] || b.box()[i] > a.box()[i+3]) return false;
+        }
+        return true;
+    }
+
+    /** 兼容旧版共享仓。已有独立仓库时，旧客户端不能覆盖它。 */
     public boolean applyRegion(String dim, int[] raw, long maxVolume) {
-        if (raw == null || raw.length < 6) {
-            return false;
-        }
-        long volume = volumeOf(raw);
-        if (volume <= 0 || volume > maxVolume) {
-            return false;
-        }
+        if (hasLockedRegion() || separateRegions() || raw == null || raw.length < 6 || volumeOf(raw) > maxVolume) return false;
+        if (hasBox && java.util.Objects.equals(this.dim, dim) && java.util.Arrays.equals(box, normalize(raw))) return true;
+        building.rebase();
+        filling.rebase();
         setBox(raw);
         this.dim = dim == null ? "" : dim;
-        this.hasBox = true;
-        this.version++;
+        hasBox = true;
+        lockRevision++;
+        version++;
         invalidateScan();
         return true;
+    }
+
+    /** 返回错误时不修改任一仓库。完全相同的范围合并为一份共享库存。 */
+    public String bindRegion(String list, String dimension, int[] raw) {
+        if (dimension == null || dimension.isBlank() || raw == null || raw.length != 6) return "选区或维度无效。";
+        if (volumeOf(raw) > StockpileScanner.MAX_VOLUME) return "单个仓库选区不能超过 "
+                + cn.materialstockpile.util.ItemIds.count(StockpileScanner.MAX_VOLUME) + " 格。";
+        return updateRegion(list, new Board.Region(true, dimension, normalize(raw), true, 0));
+    }
+
+    /** 新客户端在同一次服务端操作内绑定并上锁，不发布中间未锁定的快照。 */
+    public String bindAndLock(String list, String dimension, int[] raw, java.util.UUID actor, String name) {
+        if (actor == null || name == null || name.isBlank()) return "拿不到锁定人信息。";
+        long before = lockRevision;
+        String error = bindRegion(list, dimension, raw);
+        if (error == null && lockRevision != before) putLock(isFillList(list), new BindingLock(actor, name));
+        return error;
+    }
+
+    public String clearRegion(String list) {
+        return updateRegion(list, Board.Region.unbound());
+    }
+
+    private String updateRegion(String list, Board.Region next) {
+        if (!LIST_FILL.equals(list) && !LIST_BLOCK.equals(list)) return "请选择建筑材料或容器材料。";
+        boolean fill = isFillList(list);
+        Board.Region other = location(!fill);
+        Board.Region old = location(fill);
+        if (next.hasBox() && old.hasBox() && old.dim().equals(next.dim())
+                && java.util.Arrays.equals(old.box(), next.box())) return null;
+        if (bindingLock(fill) != null) return "该仓库已由 " + lockOwner(fill) + " 锁定，请先解锁。";
+        if (!next.hasBox() && !old.hasBox()) return "本页尚未绑定仓库。";
+        boolean shared = intersects(next, other);
+        if (shared && !java.util.Arrays.equals(next.box(),other.box())) {
+            return "选区与另一页仓库重叠。请分开框选，或选完全相同的范围共享库存。";
+        }
+        if (shared && bindingLock(!fill) != null) return "另一页仓库已锁定，请先解锁再合并为共享仓。";
+        if (shared || !separateRegions()) {
+            building.rebase();
+            filling.rebase();
+        } else ledger(list).rebase();
+        if (shared) {
+            hasBox = true;
+            box = next.box();
+            dim = next.dim();
+            fillRegion = null;
+            invalidateScan();
+        } else {
+            boolean wasShared = !separateRegions();
+            if (wasShared) {
+                // 保留未改动那一面的原有位置与最近库存。切换过滤规则后重建索引。
+                fillRegion = location(false);
+                if (!fill && other.hasBox()) {
+                    fillStored.putAll(stored);
+                    fillStored.keySet().retainAll(fillRequired.keySet());
+                    fillScan.waitingForChunk = scan.waitingForChunk;
+                } else if (fill) {
+                    boolean waiting = scan.waitingForChunk;
+                    stored.keySet().retainAll(required.keySet());
+                    scan.reset();
+                    scan.waitingForChunk = waiting;
+                }
+            }
+            if (fill) {
+                fillRegion = next;
+                fillScan.reset();
+                fillStored.clear();
+            } else {
+                hasBox = next.hasBox();
+                dim = next.dim();
+                box = next.box();
+                scan.reset();
+                stored.clear();
+            }
+            if (!hasBox && !fillRegion.hasBox()) fillRegion = null;
+        }
+        lockRevision++;
+        version++;
+        dirty = true;
+        return null;
+    }
+
+    public void refreshRegion(boolean fill) {
+        if (fill && separateRegions()) fillScan.refresh();
+        else scan.refresh();
     }
 
     public long boxVolume() {
@@ -432,6 +720,8 @@ public final class TaskData {
     /** 任务内容变了：清点结果和进度作废。 */
     public void invalidateScan() {
         this.stored.clear();
+        this.fillStored.clear();
+        this.fillScan.reset();
         this.lastScanMillis = 0L;
         this.scan.reset();
     }
@@ -458,12 +748,16 @@ public final class TaskData {
         root.addProperty("hasBox", this.hasBox);
         root.addProperty("dim", this.dim);
         root.addProperty("version", this.version);
+        root.addProperty("lockRevision", lockRevision);
+        if (buildingLock != null) root.add("buildingLock", buildingLock.save());
+        if (fillLock != null) root.add("fillLock", fillLock.save());
 
         JsonArray boxArray = new JsonArray();
         for (int value : this.box) {
             boxArray.add(value);
         }
         root.add("box", boxArray);
+        if (separateRegions()) root.add("fillRegion",fillRegion.toJson(false));
 
         JsonObject items = new JsonObject();
         for (Map.Entry<String, Integer> entry : this.required.entrySet()) {
@@ -480,6 +774,8 @@ public final class TaskData {
             claimsJson.add(entry.getKey(), byPlayer);
         }
         root.add("claims", claimsJson);
+        if (!claims.isEmpty()) root.add("deliveries", building.save());
+        if (!fillClaims.isEmpty()) root.add("fillDeliveries", filling.save());
 
         if (!this.fillRequired.isEmpty()) {
             JsonObject fillItems = new JsonObject();
@@ -545,6 +841,23 @@ public final class TaskData {
                 task.hasBox = true;
             }
         }
+
+        if (root.has("fillRegion")) {
+            // 一个区域数据不完整时保留任务和另一页，不退回共享造成重复统计。
+            task.fillRegion = Board.Region.unbound();
+            try {
+                Board.Region area = Board.Region.read(root.getAsJsonObject("fillRegion"));
+                if (volumeOf(area.box()) <= StockpileScanner.MAX_VOLUME && !intersects(task.location(false), area)) {
+                    task.fillRegion = area;
+                }
+            } catch (RuntimeException ignored) {
+                // 该页保持未绑定，允许玩家重新框选。
+            }
+        }
+
+        if (task.hasBox) task.buildingLock = BindingLock.read(root, "buildingLock");
+        if (task.hasRegion(true)) task.fillLock = BindingLock.read(root, "fillLock");
+        task.lockRevision = root.has("lockRevision") ? root.get("lockRevision").getAsLong() : 0L;
 
         if (root.has("required") && root.get("required").isJsonObject()) {
             for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject("required").entrySet()) {
@@ -622,6 +935,8 @@ public final class TaskData {
             }
         }
 
+        task.building.load(root, "deliveries", task.claims);
+        task.filling.load(root, "fillDeliveries", task.fillClaims);
         // 2.42 只保存总量，无法推断当时的投影倍率，因此将旧清单视为一份。
         int saved = cn.materialstockpile.net.ClientOps.parseMultiplier(stringOr(root, "multiplier", "1"));
         if (saved > 0 && task.required.values().stream().allMatch(n -> n % saved == 0)

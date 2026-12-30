@@ -34,6 +34,7 @@ import net.minecraft.server.level.ServerPlayer;
  */
 public final class StockpileServer {
     private static final StockpileState STATE = new StockpileState();
+    private static final BoardPublisher PUBLISHER = new BoardPublisher();
     /** 扫描结果变化的重推节流。 */
     private static final long BROADCAST_THROTTLE_MILLIS = 500L;
 
@@ -59,12 +60,13 @@ public final class StockpileServer {
         ServerPlayConnectionEvents.DISCONNECT.register((handler, srv) -> srv.execute(() -> {
             incoming.remove(handler.player.getUUID());
             incomingLists.remove(handler.player.getUUID());
+            PUBLISHER.disconnect(handler.player.getUUID());
         }));
         StockpileScanner.registerEvents();
         ServerPlayConnectionEvents.JOIN.register(
                 (handler, sender, srv) -> srv.execute(() -> {
-                    sendCatalogue(handler.player);
-                    sendBoard(handler.player);
+                    ensureLoaded(srv);
+                    hello(handler.player, null);
                 }));
 
         ServerTickEvents.END_SERVER_TICK.register(StockpileServer::tick);
@@ -79,32 +81,51 @@ public final class StockpileServer {
     // tick
     // ------------------------------------------------------------------
 
-    private static void tick(MinecraftServer srv) {
+    private static void ensureLoaded(MinecraftServer srv) {
         // 单机切世界 / 换服务器实例时，静态状态不能跟着串到下一个存档去
         if (currentServer != srv) {
             currentServer = srv;
             server = srv;
+            PUBLISHER.clear();
+            ticks = 0;
             STATE.reset();
             STATE.load(srv);
             ServerConfig.reload();
             lastBroadcastMillis = 0L;
         }
-        server = srv;
+    }
+
+    private static void tick(MinecraftServer srv) {
+        ensureLoaded(srv);
 
         if ((++ticks % 40) == 0) {
             ServerConfig.maybeReload();
             long now = System.nanoTime();
             incoming.values().removeIf(receiver -> receiver.expired(now));
             incomingLists.values().removeIf(receiver -> receiver.expired(now));
+            STATE.flushSelections(srv);
+            PUBLISHER.prune();
         }
 
         StockpileScanner.tick(srv, STATE);
+
+        // 连续交货只在每 10 刻的批次末尾落盘。主动编辑和停服仍立即保存整个存档。
+        if (ticks % 10 == 0) {
+            boolean deliveries = false;
+            for (TaskData task : STATE.tasks.values()) {
+                if (task.contributionsDirty) {
+                    task.contributionsDirty = false;
+                    deliveries = true;
+                }
+            }
+            if (deliveries) STATE.save(srv);
+        }
 
         // 间隔内发生的变化保留到下次广播，所有玩家共用同一任务的序列化结果。
         if (System.currentTimeMillis() - lastBroadcastMillis >= BROADCAST_THROTTLE_MILLIS) {
             for (TaskData task : STATE.tasks.values()) {
                 if (task.dirty) {
-                    broadcastAll();
+                    broadcast(true);
                     break;
                 }
             }
@@ -115,9 +136,11 @@ public final class StockpileServer {
         incoming.clear();
         incomingLists.clear();
         StockpileScanner.clear();
+        PUBLISHER.clear();
         if (STATE.isLoaded()) {
             STATE.save(srv);
         }
+        server = currentServer = null;
     }
 
     // ------------------------------------------------------------------
@@ -166,22 +189,22 @@ public final class StockpileServer {
             String id = stringOr(root, "id", "");
 
             if (channel == Channel.TASK && !ClientOps.TASK.equals(op) && !ClientOps.ADD_FILL.equals(op)) return;
-            if (channel == Channel.LIST && !ListBatches.supported(op)) return;
+            if (channel == Channel.LIST && !ListBatches.supported(op)
+                    && !"locate".equals(op) && !"deliver".equals(op)) return;
             switch (op) {
-                case ClientOps.HELLO -> {
-                    sendCatalogue(player);
-                    sendBoard(player);
-                }
+                case ClientOps.HELLO -> hello(player, root);
+                case "locate", "deliver" -> WarehouseActions.handle(op, id, root, player);
                 case ClientOps.TASK -> applyTask(root, player);
                 case ClientOps.MULTIPLIER -> applyMultiplier(id, root, player);
                 case ClientOps.ADD_FILL -> addFill(id, root, player);
-                case ClientOps.REGION -> applyRegion(id, root, player);
+                case ClientOps.REGION, ClientOps.PAGE_REGION, ClientOps.CLEAR_REGION -> applyRegion(id, root, player);
+                case ClientOps.LOCK_REGION -> applyRegionLock(id, root, player);
                 case ClientOps.SELECT -> applySelect(id, player);
                 case ClientOps.DELETE -> applyDelete(id, player);
                 case ClientOps.CLAIM -> applyClaim(id, root, player);
                 case ClientOps.CLAIM_BATCH -> applyClaimBatch(id, root, player);
                 case ClientOps.IGNORE -> applyIgnore(id, root, player);
-                case ClientOps.REFRESH -> applyRefresh(id, player);
+                case ClientOps.REFRESH -> applyRefresh(id, root, player);
                 default -> {
                 }
             }
@@ -357,6 +380,30 @@ public final class StockpileServer {
         }
     }
 
+    private static void applyRegionLock(String id, JsonObject root, ServerPlayer player) {
+        TaskData task = STATE.task(id);
+        String name = nameOf(player);
+        if (task == null || task != STATE.selectedTask(name)) {
+            reply(player, "§c请先选中要操作的任务。");
+            return;
+        }
+        boolean operator = server != null && server.getPlayerList().isOp(player.nameAndId());
+        boolean locking = root.has("lock") && root.get("lock").isJsonPrimitive() && root.get("lock").getAsBoolean();
+        if (!ServerConfig.canEdit(player) && (locking || !operator)) {
+            reply(player, "§c你没有仓库编辑权限。");
+            return;
+        }
+        String error = task.changeLock(root, player.getUUID(), name, operator);
+        if (error != null) {
+            reply(player, "§c" + error);
+            return;
+        }
+        task.editor = name;
+        saveChanges();
+        String label = !task.separateRegions() ? "共享仓库" : TaskData.isFillList(listOf(root)) ? "容器仓库" : "建筑仓库";
+        reply(player, "§a" + label + (locking ? "绑定已锁定，仍可正常存取材料。" : "已解锁，原绑定已保留。"));
+    }
+
     private static void applyRegion(String id, JsonObject root, ServerPlayer player) {
         if (!ServerConfig.canEdit(player)) {
             reply(player, "§c你没有权限改仓库区域。");
@@ -365,6 +412,36 @@ public final class StockpileServer {
         TaskData task = STATE.task(id);
         if (task == null) {
             reply(player, "§c这份投影还没有备货任务，先点「从投影建任务」。");
+            return;
+        }
+
+        String op = stringOr(root, "op", "");
+        boolean legacy = ClientOps.REGION.equals(op);
+        String list = stringOr(root, "list", "");
+        if (legacy && task.hasLockedRegion()) {
+            reply(player, "§c仓库绑定已锁定，请先在新版备货板解锁。");
+            return;
+        }
+        if (legacy && task.separateRegions()) {
+            reply(player, "§c该任务已分仓，请更新客户端到 2.44.7 或更高版本再设置。");
+            return;
+        }
+        if (!legacy && !ClientOps.LIST_BLOCK.equals(list) && !ClientOps.LIST_FILL.equals(list)) {
+            reply(player,"§c没有指定仓库所属的材料页。");
+            return;
+        }
+        boolean fill = ClientOps.LIST_FILL.equals(list);
+        String label = fill ? "容器仓库" : "建筑仓库";
+        if (ClientOps.CLEAR_REGION.equals(op)) {
+            String error = task.clearRegion(list);
+            if (error != null) {
+                reply(player, "§c" + error);
+                return;
+            }
+            task.editor = nameOf(player);
+            STATE.save(server);
+            broadcastAll();
+            reply(player, "§a已解除" + label + "绑定。箱子和认领记录保留。");
             return;
         }
 
@@ -388,24 +465,33 @@ public final class StockpileServer {
             box[i] = boxArray.get(i).getAsInt();
         }
 
-        if (!task.applyRegion(dim, box, StockpileScanner.MAX_VOLUME)) {
-            long volume = TaskData.volumeOf(box);
-            if (volume <= 0) {
-                reply(player, "§c选区块大小为 0，请重新框。");
-            } else {
-                reply(player, String.format("§c选区太大（%s 格，上限 %s）。只框放材料的箱子就行。",
-                        ItemIds.count(volume), ItemIds.count(StockpileScanner.MAX_VOLUME)));
-            }
+        String error = null;
+        long before = task.version;
+        if (legacy) {
+            if (!task.applyRegion(dim, box, StockpileScanner.MAX_VOLUME)) error = "选区太大，请缩小范围。";
+        } else if (root.has("lockAfterBind") && root.get("lockAfterBind").getAsBoolean()) {
+            error = task.bindAndLock(list, dim, box, player.getUUID(), nameOf(player));
+        } else {
+            error = task.bindRegion(list, dim, box);
+        }
+        if (error != null) {
+            reply(player, "§c" + error);
+            return;
+        }
+        if (task.version == before) {
+            reply(player, "§a已绑定该区域。");
             return;
         }
         task.editor = nameOf(player);
         STATE.save(server);
         broadcastAll();
-
-        reply(player, String.format("§a「%s」的仓库已设为 §f%d ~ %d, %d ~ %d, %d ~ %d§a（%s 格），开始清点…",
-                task.name.isBlank() ? "未命名投影" : task.name,
-                task.box[0], task.box[3], task.box[1], task.box[4], task.box[2], task.box[5],
-                ItemIds.count(task.boxVolume())));
+        int[] bounds = task.regionBox(fill);
+        if (!task.separateRegions()) label = "共享仓库";
+        if (!task.lockOwner(fill).isEmpty()) label += "（已锁定）";
+        reply(player, String.format("§a「%s」%s已设为 §f%d ~ %d, %d ~ %d, %d ~ %d§a（%s 格）",
+                task.name.isBlank() ? "未命名投影" : task.name, label,
+                bounds[0], bounds[3], bounds[1], bounds[4], bounds[2], bounds[5],
+                ItemIds.count(TaskData.volumeOf(bounds))));
     }
 
     /** 忽略 / 取消忽略若干材料：只影响这份任务的需求统计和 HUD 显示。 */
@@ -441,20 +527,25 @@ public final class StockpileServer {
     }
 
     /** 重新清点这份任务的仓库。 */
-    private static void applyRefresh(String id, ServerPlayer player) {
+    private static void applyRefresh(String id, JsonObject root, ServerPlayer player) {
         TaskData task = STATE.task(id);
         if (task == null) {
             reply(player, "§c这份任务已经不在了。");
             return;
         }
-        task.scan.reset();
-        sendBoard(player);
+        if (root.has("list")) {
+            task.refreshRegion(TaskData.isFillList(listOf(root)));
+        } else {
+            task.refreshRegion(false);
+            if (task.hasRegion(true)) task.refreshRegion(true);
+        }
+        task.dirty = true;
+        PUBLISHER.push(player.getUUID(), STATE, STATE.selectedTask(nameOf(player)), true, json -> send(player, json));
     }
 
     private static void applySelect(String id, ServerPlayer player) {
         STATE.select(nameOf(player), id);
-        STATE.save(server);
-        sendBoard(player);
+        PUBLISHER.select(player.getUUID(), STATE.selectedTask(nameOf(player)), json -> send(player, json));
     }
 
     private static void applyDelete(String id, ServerPlayer player) {
@@ -468,7 +559,10 @@ public final class StockpileServer {
             return;
         }
         String name = task.name.isBlank() ? "未命名投影" : task.name;
-        STATE.removeTask(id);
+        if (!STATE.removeTask(id)) {
+            reply(player, "§c该任务有已锁定的仓库，请先解锁再删除。");
+            return;
+        }
         STATE.save(server);
         broadcastAll();
         reply(player, "§7已删除任务「" + name + "」。");
@@ -548,42 +642,40 @@ public final class StockpileServer {
     // 下发
     // ------------------------------------------------------------------
 
-    private static void sendCatalogue(ServerPlayer player) {
-        if (player == null || server == null) {
-            return;
-        }
-        send(player, STATE.catalogue().toJson());
+    private static void hello(ServerPlayer player, JsonObject request) {
+        if (player == null || server == null) return;
+        PUBLISHER.hello(player.getUUID(), STATE, STATE.selectedTask(nameOf(player)), request, json -> send(player, json));
     }
 
-    private static void sendBoard(ServerPlayer player) {
-        if (player == null || server == null) {
-            return;
-        }
-        TaskData selected = STATE.selectedTask(nameOf(player));
-        if (selected == null) {
-            // 没有任务时也要告诉客户端「清空」当前的板子
-            send(player, "{\"kind\":\"board\"}");
-            return;
-        }
-        send(player, selected.snapshot().toJson());
+    public static void saveChanges() {
+        STATE.save(server);
+        broadcastAll();
     }
 
     /** 任务目录广播给所有人，详情只发给各自选中的那份。 */
     private static void broadcastAll() {
+        broadcast(false);
+    }
+
+    /** 扫描只检查发生变化的任务；其它操作也要检查玩家的任务是否已经切换。 */
+    public static boolean shouldSendDetail(TaskData selected, boolean scanOnly) {
+        return !scanOnly || (selected != null && selected.dirty);
+    }
+
+    private static void broadcast(boolean scanOnly) {
         if (server == null) {
             return;
         }
         lastBroadcastMillis = System.currentTimeMillis();
-        String catalogue = STATE.catalogue().toJson();
-        Map<TaskData, String> snapshots = new HashMap<>();
-        for (TaskData task : STATE.tasks.values()) task.dirty = false;
+        PUBLISHER.updateCatalogue(STATE);
         List<ServerPlayer> players = new ArrayList<>(server.getPlayerList().getPlayers());
         for (ServerPlayer player : players) {
-            send(player, catalogue);
             TaskData selected = STATE.selectedTask(nameOf(player));
-            send(player, selected == null ? "{\"kind\":\"board\"}"
-                    : snapshots.computeIfAbsent(selected, task -> task.snapshot().toJson()));
+            PUBLISHER.push(player.getUUID(), STATE, selected,
+                    shouldSendDetail(selected, scanOnly), json -> send(player, json));
         }
+        PUBLISHER.prune();
+        for (TaskData task : STATE.tasks.values()) task.dirty = false;
     }
 
     private static void send(ServerPlayer player, String json) {
@@ -600,7 +692,7 @@ public final class StockpileServer {
         return TaskData.LIST_FILL.equals(list) ? TaskData.LIST_FILL : TaskData.LIST_BLOCK;
     }
 
-    private static String nameOf(ServerPlayer player) {
+    static String nameOf(ServerPlayer player) {
         return player == null ? "" : player.getName().getString();
     }
 

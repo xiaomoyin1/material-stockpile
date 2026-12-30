@@ -12,81 +12,70 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemContainerContents;
 import com.mojang.serialization.DynamicOps;
 
-/**
- * HUD 用的填充物图标：把服务端下发的样本 NBT（SNBT）还原成真实物品栈，
- * 这样装了木头的潜影盒就能画出「带木头」的图标。
- *
- * <p>HUD 每帧都画，所以解析结果按「任务 + 样本表」缓存一次。
- */
+/** 备货板与 HUD 共用的样本缓存。仅解析实际显示的品种，库存更新不重复解析同一份样本。 */
 final class HudFillIcons {
-    private static String cachedKey = "";
-    private static Map<String, ItemStack> cachedIcons = Map.of();
-    private static Map<String, String> cachedLabels = Map.of();
+    private record Sample(String source, ItemStack stack, String suffix) {}
+
+    private static final Map<String, Sample> cache = new HashMap<>();
+    private static String task;
+    private static net.minecraft.core.RegistryAccess registries;
+    private static Map<String, String> sources;
 
     private HudFillIcons() {
     }
 
-    /** 某个品种键的图标；没有样本返回 null。 */
-    static ItemStack icon(Board board, String itemId) {
-        if (board == null || !cn.materialstockpile.util.ItemSignature.hasVariant(itemId)) {
-            return null;
-        }
-        ensure(board);
-        return cachedIcons.get(itemId);
+    static void clear() {
+        cache.clear();
+        task = null;
+        registries = null;
+        sources = null;
     }
 
-    /** 品种键的显示名：基础名 +（内容物）。 */
+    static ItemStack icon(Board board, String itemId) {
+        Sample sample = sample(board, itemId);
+        return sample == null ? null : sample.stack();
+    }
+
     static String label(Board board, String itemId) {
         String base = ItemIds.displayName(cn.materialstockpile.util.ItemSignature.baseId(itemId));
-        if (board == null || !cn.materialstockpile.util.ItemSignature.hasVariant(itemId)) {
-            return base;
-        }
-        ensure(board);
-        String suffix = cachedLabels.get(itemId);
-        return suffix == null || suffix.isEmpty() ? base : base + "（" + suffix + "）";
+        Sample sample = sample(board, itemId);
+        return sample == null || sample.suffix().isEmpty() ? base : base + "（" + sample.suffix() + "）";
     }
 
-    private static void ensure(Board board) {
-        String key = (board.id == null ? "" : board.id) + "|" + board.fillSamples.hashCode();
-        if (key.equals(cachedKey)) {
-            return;
+    private static Sample sample(Board board, String itemId) {
+        if (board == null || !cn.materialstockpile.util.ItemSignature.hasVariant(itemId)) return null;
+        String source = board.fillSamples.get(itemId);
+        if (source == null || source.isEmpty()) return null;
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null || mc.level == null) return null;
+        var current = mc.level.registryAccess();
+        if (registries != current || !java.util.Objects.equals(task, board.id)) {
+            clear();
+            registries = current;
+            task = board.id;
         }
-        cachedKey = key;
-        Map<String, ItemStack> icons = new HashMap<>();
-        Map<String, String> labels = new HashMap<>();
-        if (!board.fillSamples.isEmpty()) {
-            net.minecraft.core.RegistryAccess registries = null;
-            try {
-                net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-                if (mc.level != null) {
-                    registries = mc.level.registryAccess();
-                }
-            } catch (Throwable ignored) {
-                // 没世界就画普通图标
-            }
-            if (registries != null) {
-                DynamicOps<net.minecraft.nbt.Tag> ops =
-                        net.minecraft.resources.RegistryOps.create(NbtOps.INSTANCE, registries);
-                for (Map.Entry<String, String> entry : board.fillSamples.entrySet()) {
-                    try {
-                        CompoundTag tag = TagParser.parseCompoundFully(entry.getValue());
-                        ItemStack stack = ItemStack.CODEC.parse(ops, tag).result().orElse(ItemStack.EMPTY);
-                        if (stack.isEmpty()) {
-                            continue;
-                        }
-                        icons.put(entry.getKey(), stack);
-                        String suffix = firstContentName(stack);
-                        if (!suffix.isEmpty()) {
-                            labels.put(entry.getKey(), suffix);
-                        }
-                    } catch (Throwable ignored) {
-                        // 坏样本丢掉
-                    }
-                }
-            }
+        if (sources != board.fillSamples) {
+            sources = board.fillSamples;
+            cache.keySet().retainAll(sources.keySet());
         }
-        cachedIcons = icons;
-        cachedLabels = labels;
+        Sample cached = cache.get(itemId);
+        if (cached != null && source.equals(cached.source())) return cached;
+        Sample parsed = parse(source);
+        cache.put(itemId, parsed);
+        return parsed;
+    }
+
+    private static Sample parse(String source) {
+        try {
+            DynamicOps<net.minecraft.nbt.Tag> ops =
+                    net.minecraft.resources.RegistryOps.create(NbtOps.INSTANCE, registries);
+            CompoundTag tag = TagParser.parseCompoundFully(source);
+            ItemStack stack = ItemStack.CODEC.parse(ops, tag).result().orElse(ItemStack.EMPTY);
+            if (!stack.isEmpty()) return new Sample(source, stack, firstContentName(stack));
+        } catch (Exception ignored) {
+            // 缓存失败结果，避免每帧反复解析同一个损坏的样本。
+        }
+        return new Sample(source, null, "");
     }
 
     /** 样本里第一件内容物的名字（给「潜影盒（木头）」用）。 */

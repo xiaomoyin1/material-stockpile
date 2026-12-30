@@ -67,6 +67,7 @@ def adapt(d,files):
                 sub('net.minecraft.client.renderer.GameRenderer::getPositionColorShader',
                     'net.minecraft.client.renderer.CoreShaders.POSITION_COLOR')
             if n==5:
+                sub('net.minecraft.client.renderer.RenderBuffers buffers','net.minecraft.client.renderer.FogParameters fog, net.minecraft.client.renderer.RenderBuffers buffers')
                 sub('() -> "Stockpile containers", MaLiLibPipelines.DEBUG_LINES_MASA_SIMPLE_NO_DEPTH_NO_CULL',
                     'MaLiLibPipelines.DEBUG_LINES_MASA_SIMPLE_NO_DEPTH_NO_CULL, com.mojang.blaze3d.buffers.BufferUsage.STATIC_WRITE')
             if 5 <= n <= 10:
@@ -76,6 +77,10 @@ def adapt(d,files):
         sub('extractRenderState(GuiGraphics','render(GuiGraphics')
         sub('method = "extractRenderState"','method = "method_25394"')
         sub('method = "blockEntityChanged"','method = "method_8524"')
+        sub('method = "clicked"', 'method = "method_7593"')
+        sub('@Accessor("container1")','@Accessor("field_5769")')
+        sub('@Accessor("container2")','@Accessor("field_5771")')
+        sub('ContainerInput','ClickType')
         sub('ItemStackTemplate','ItemStack')
         for x in ('template','inner'):
             sub(x+'.item().value()',x+'.getItem()')
@@ -96,6 +101,7 @@ def adapt(d,files):
             sub('GuiContext.fromGuiGraphics(graphics)','graphics')
             sub('GuiContext', 'GuiGraphics')
         if n<9:
+            sub('isOp(player.nameAndId())', 'isOp(player.getGameProfile())')
             sub('import net.minecraft.client.input.MouseButtonEvent;', '')
             sub('MouseButtonEvent event, boolean doubleClick','MouseButtonEvent event')
             sub('MouseButtonEvent event', 'double ex, double ey, int button')
@@ -155,6 +161,7 @@ def classes(d,tag,paths,ver):
                 rel=f.relative_to(base).as_posix()
                 if rel=='fabric.mod.json':data=jbytes(mod(tag))
                 else:data=f.read_bytes()
+                if rel.endswith('.json'):json.loads(data)
                 if ver==21 and rel.endswith('.mixins.json'):data=data.replace(b'JAVA_25',b'JAVA_21')
                 jar.writestr(rel,data)
     print(tag,'compiled')
@@ -194,7 +201,7 @@ def package(group):
                 if n=='fabric.mod.json':
                     inner=json.loads(data)
                     inner['id']='material_stockpile_core'
-                    inner['version']='2.44.4-mc.'+v
+                    inner['version']='2.45.1-mc.'+v
                     inner['name']='投影备货板 · '+v
                     inner['depends']['minecraft']='='+v
                     data=jbytes(inner)
@@ -203,7 +210,7 @@ def package(group):
         mc.append('='+v)
         entries[name]=stream.getvalue()
         meta['jars'].append({'file':name})
-    path=root/f'material_stockpile-2.44.4+mc{group}.x.jar'
+    path=root/f'material_stockpile-2.45.1+mc{group}.x.jar'
     with z.ZipFile(path,'w') as out:
         out.writestr(z.ZipInfo('fabric.mod.json'),jbytes(meta))
         for n,b in entries.items():out.writestr(z.ZipInfo(n),b)

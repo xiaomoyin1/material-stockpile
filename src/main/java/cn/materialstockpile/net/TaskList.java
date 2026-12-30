@@ -76,38 +76,36 @@ public final class TaskList {
     }
 
     public static TaskList fromJson(String json) {
+        if (json == null || json.isBlank()) return new TaskList();
+        try {
+            return fromJsonObject(JsonParser.parseString(json).getAsJsonObject());
+        } catch (RuntimeException ignored) {
+            return new TaskList();
+        }
+    }
+
+    /** 复用消息分发时解析的 JSON。失败时让缓存保留上次完整快照。 */
+    public static TaskList fromJsonObject(JsonObject root) {
         TaskList list = new TaskList();
-        if (json == null || json.isBlank()) {
+        if (!root.has("tasks") || !root.get("tasks").isJsonArray()) {
             return list;
         }
-        try {
-            JsonElement parsed = JsonParser.parseString(json);
-            if (!parsed.isJsonObject()) {
-                return list;
+        for (JsonElement element : root.getAsJsonArray("tasks")) {
+            if (!element.isJsonObject()) {
+                continue;
             }
-            JsonObject root = parsed.getAsJsonObject();
-            if (!root.has("tasks") || !root.get("tasks").isJsonArray()) {
-                return list;
-            }
-            for (JsonElement element : root.getAsJsonArray("tasks")) {
-                if (!element.isJsonObject()) {
-                    continue;
-                }
-                JsonObject entry = element.getAsJsonObject();
-                list.tasks.add(new Summary(
-                        str(entry, "id"),
-                        str(entry, "name"),
-                        str(entry, "file"),
-                        str(entry, "editor"),
-                        (int) num(entry, "items"),
-                        num(entry, "need"),
-                        num(entry, "missing"),
-                        (int) num(entry, "players"),
-                        entry.has("hasBox") && entry.get("hasBox").getAsBoolean(),
-                        Math.max(1, (int) num(entry, "multiplier")), num(entry, "fillNeed"), num(entry, "fillMissing")));
-            }
-        } catch (Throwable ignored) {
-            // 坏报文当空目录
+            JsonObject entry = element.getAsJsonObject();
+            list.tasks.add(new Summary(
+                    str(entry, "id"),
+                    str(entry, "name"),
+                    str(entry, "file"),
+                    str(entry, "editor"),
+                    (int) num(entry, "items"),
+                    num(entry, "need"),
+                    num(entry, "missing"),
+                    (int) num(entry, "players"),
+                    entry.has("hasBox") && entry.get("hasBox").getAsBoolean(),
+                    Math.max(1, (int) num(entry, "multiplier")), num(entry, "fillNeed"), num(entry, "fillMissing")));
         }
         return list;
     }

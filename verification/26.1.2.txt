@@ -2,6 +2,11 @@
 [PASS] exactly one active core
 [PASS] universal mod detected
 [PASS] Level -> materialstockpile$inventoryChanged
+[PASS] AbstractContainerMenu -> materialstockpile$beforeDelivery
+[PASS] AbstractContainerMenu -> materialstockpile$afterDelivery
+[PASS] CompoundContainer -> materialstockpile$first
+[PASS] CompoundContainer -> materialstockpile$second
+[PASS] double chest access returns both physical halves
 [PASS] Litematica main menu extends MaLiLib GuiBase
 [PASS] GuiBase -> materialstockpile$resetLayout
 [PASS] GuiBase -> materialstockpile$ensureButton
@@ -17,9 +22,12 @@
 [PASS] overrides mouseScrolled
 [PASS] 3/8 stored stays unchecked with no carried items
 [PASS] separate 100% / 37.5%
+[PASS] non-claimant with 1043 items sees only warehouse
 [PASS] 3 stored + 5 carried completes personal fill
 [PASS] removing one reopens deficit, warehouse stays unchanged
 [PASS] shared inventory only allocated once
+[PASS] only own claimed row up to the claimed share
+[PASS] release stops counting unchanged inventory
 [PASS] independent scroll offsets
 [PASS] drag fill up halfway
 [PASS] drag fill to end
@@ -35,19 +43,63 @@
 [PASS] world overlay callback
 [PASS] highlight off on startup
 [PASS] warehouse bounds and dimension
+[PASS] separate building and fill warehouse setup
+[PASS] two regions survive reload and 10/4 never fills 3/8
+[PASS] same normalized region keeps inventory
+[PASS] player contributions and remaining on two pages
+[PASS] personal fill delivered 2 of 2
+[PASS] highlight uses only selected warehouse
+[PASS] bind and lock container area
+[PASS] independent locks persist through save and board
+[PASS] locked page refuses move and unlink only on that page
+[PASS] unlock confirmation expires and rejects wrong page
+[PASS] unlock confirmation rejects changed lock revision
+[PASS] overlap rejected without losing either region
+[PASS] same region returns to shared inventory
+[PASS] legacy warehouse recognized
 [PASS] highlight key unbound
 [PASS] includes last row after 64
-[PASS] MaLiLib 4 hotkeys, highlight unbound and 12 HUD settings
+[PASS] MaLiLib 4 hotkeys, highlight unbound and 15 HUD settings
+[PASS] own HUD counts only my 2 of 8 on both pages, full view keeps teammate deficit
 [PASS] HUD boxes powder snow 9, lava 27 and water 64 in buckets
 [PASS] HUD items powder snow 9, lava 27 and water 64 in buckets
 [PASS] 15 claims, 8 visible, stable dragon_head until complete, returns after removal
 [PASS] 15 claims, 8 visible, stable heavy_core until complete, returns after removal
+[PASS] independent collection filters and completion notice default on, roundtrip
+[PASS] delivery of 2 ends personal HUD and collection without removing teammate 6
+[PASS] HUD building 2 vs fill 6, four collection modes and reserved inventory
+[PASS] stale, scanning, ignored and carried stock; one verified completion notice
 FABRIC MENU CHECK OK
-Member references checked: 4047, missing: 0
+Member references checked: 5974, missing: 0
+PASS 18 highlight checks
+[PASS] full initial directory + 12000 claimed rows
+[PASS] idle heartbeat, no catalogue or board
+[PASS] single changed row: 134 bytes vs 568009 bytes
+[PASS] patched snapshot equals server and input was not mutated
+[PASS] legacy peers continue receiving full boards
+[PASS] unchanged refresh suppressed
+[PASS] lost packet gets a full repair
+[PASS] status-only patch even when task version did not change
+[PASS] explicit reselect restores cleared client
+[PASS] row removal requires a complete replacement
+[PASS] deleting the last task clears the client
+[PASS] 100 switches without an immediate disk write
+[PASS] only the small selection file was changed
+[PASS] latest choice survives restart
+[PASS] stale sidecar cannot overwrite newer full save
+[PASS] deleted task stays deleted
+[PASS] no temporary files after save
+[PASS] lock received without resending rows or exposing UUID
+[PASS] locked region restored from actual save file
+[PASS] unlock patch clears owner while keeping region
+[PASS] incomplete replacement does not replace main file
+[PASS] malformed sidecar falls back to main file
+[PASS] old single-task saves still migrate
+[PASS] Request stub: 126 real items, personal shares, cross-page reservation, merge and repeat
 [PASS] fabric.mod.json 已打进包里
 [PASS] mod id == material_stockpile
 [PASS] environment == *
-[PASS] version == 2.44.4
+[PASS] version == 2.45.1
 [PASS] 主入口可加载: cn.materialstockpile.MaterialStockpile
 [PASS] 客户端入口可加载: cn.materialstockpile.client.MaterialStockpileClient
 [PASS] 依赖与当前 Minecraft 26.1.2 匹配
@@ -194,6 +246,7 @@ Member references checked: 4047, missing: 0
 [PASS] 任务报文带任务 id
 [PASS] 任务报文带文件名
 [PASS] 任务报文含三种材料
+[PASS] 有仓库时首次扫描前进度为零，未框选时不显示清点
 [PASS] 100 万格稀疏选区只枚举 49 个区块、读取 100 个容器
 [PASS] 只缓存选区内的位置，不统计上下层与边界外物品
 [PASS] 静止时不重新读容器
@@ -208,6 +261,86 @@ Member references checked: 4047, missing: 0
 [PASS] 不同任务的索引互不影响
 [PASS] 改变选区时丢弃旧容器的缓存
 [PASS] 超大选区不触碰任何区块
+[PASS] 手动刷新保留库存并标明扫描尚未完成
+[PASS] 库存不变也通知首次清点完成
+[PASS] 仓库更新只推送变化任务的详情
+[PASS] 维度不可用时保留库存并报告仓库未加载
+[PASS] 缺失维度不重复推送，刷新时也不会误报加载
+[PASS] 维度恢复后重建索引并推送同数量库存
+[PASS] 新建任务先绑容器仓
+[PASS] 未绑定的建筑仓不会借用容器仓
+[PASS] 旧客户端不能覆盖分仓
+[PASS] 只扫容器仓且排除两仓之间的箱子
+[PASS] 分仓分别认领同物品
+[PASS] 后绑建筑仓保留原容器库存
+[PASS] 建筑仓超额不会补容器仓同一材料
+[PASS] 分仓目录的两种进度独立
+[PASS] 两套坐标随快照同步
+[PASS] 分仓个人视图保留区域且只抵扣本人认领
+[PASS] 忽略建筑不会把建筑仓库存挪给容器
+[PASS] 独立高亮只覆盖所选仓库，切页停止
+[PASS] 重新清点只重启当前仓库
+[PASS] 卸载一侧不干扰另一仓
+[PASS] 一仓未加载时另一仓可继续更新
+[PASS] 存档重载保留两套区域与认领，库存重新清点
+[PASS] 重载后分仓实扫
+[PASS] 部分重叠、超大、缺坐标和无效页均拒绝且不改原值
+[PASS] 不同维度允许相同坐标
+[PASS] 清除建筑仓保留容器仓与双方认领
+[PASS] 解除最后一页后回到未绑定
+[PASS] 先绑建筑仓，容器未绑定状态也能存档
+[PASS] 完全相同的选区合为共享仓
+[PASS] 共享仓仅清点一次并按建筑优先分配
+[PASS] 旧档默认共享，改容器仓保留建筑仓
+[PASS] 旧档改建筑仓时原区域留给填充
+[PASS] 调整倍数不改变两仓
+[PASS] 分仓报文独立于旧仓库指令
+[PASS] 未绑定仓不能上锁
+[PASS] 新版分仓请求开启自动锁定，旧版指令保持原格式
+[PASS] 容器先绑定自动锁定，未绑定建筑仓不受影响
+[PASS] 锁定容器仓后仍可独立绑定建筑仓
+[PASS] 上锁后正常清点与认领
+[PASS] 个人快照和网络往返保留两把锁且不发送玩家UUID
+[PASS] 锁定后拒绝改绑解绑及旧版覆盖
+[PASS] 同位置重复绑定不抢锁不重扫
+[PASS] 锁定任务不能直接删除，玩家选择保留
+[PASS] 重名不同UUID不能解锁
+[PASS] 拒绝过期坐标和不完整请求
+[PASS] 锁定不影响自动交货和高亮
+[PASS] 库存变化后锁定者可解锁，仅释放容器仓锁
+[PASS] 未锁定页不能合并进另一页已锁定的仓库
+[PASS] 手动重新上锁后旧解锁操作失效
+[PASS] 重启保留两仓锁与锁定者身份
+[PASS] 管理员可代为解锁且不会自动解绑
+[PASS] 解绑无锁页保留另一页的锁
+[PASS] 重新导入、调倍数和重新清点保留锁
+[PASS] 两页分别解锁后可删除
+[PASS] 旧档默认不锁，手动锁定共享仓两页生效
+[PASS] 共享锁禁止旧版覆盖和从任一页拆仓
+[PASS] 共享仓解锁后允许拆分和重新合并
+[PASS] 同种分领，甲负责建筑4和容器2，乙负责容器6
+[PASS] 未核对的点击不提前结算
+[PASS] 甲交2后个人缺0乙仍缺6团队缺6
+[PASS] 容器交付不会补建筑，同一背包不抵两次
+[PASS] 自动交付后一笔不能再手动确认
+[PASS] 按物品定位仅匹配有货的箱子
+[PASS] 同区反向重绑不清库存、不丢索引、不推送
+[PASS] 漏斗入库不猜交货人，非认领人不能确认
+[PASS] 清点后只能确认实际新增的3个
+[PASS] 断线与重启后保留个人交付，首次清点前不能确认
+[PASS] 重启后不重复确认
+[PASS] 取出后新增2个团队缺口，已交者不返工
+[PASS] 撤销只释放待交数量，已交保留
+[PASS] 卸载后不能确认或定位，保留上次库存
+[PASS] 认领前已有库存不能确认
+[PASS] 共享仓同笔交货先建筑3再容器2
+[PASS] 共享和旧版重复绑定不清仓
+[PASS] 净增为零的点击不会抵扣下一批漏斗入库
+[PASS] 同刻甲放回再取走后乙入库，交付只算乙
+[PASS] 取消忽略后的首笔入库立即生效
+[PASS] 多人同时交货净增不足时不猜归属，实际增量只能确认一次
+[PASS] 空仓跨刻复核两次不重复推送
+[PASS] 显式重扫必须推送结束状态
 [PASS] 左上角坐标
 [PASS] 右上角坐标
 [PASS] 左下角坐标
@@ -303,6 +436,10 @@ Member references checked: 4047, missing: 0
 [PASS] 只看认领：空名字返回空
 [PASS] 只看认领：null 名字返回空
 [PASS] 只看认领：null 列表返回空
+[PASS] 个人HUD只显示本人2个份额，缺1个进度50%
+[PASS] 本人填充已齐不影响团队剩余6个
+[PASS] 无认领者不显示个人份额
+[PASS] 个人缺口不超过仓库剩余缺口
 [PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 0 桶
 [PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 1 桶
 [PASS] minecraft:powder_snow_bucket 两种 HUD 模式和详情均为 9 桶
@@ -462,6 +599,13 @@ Member references checked: 4047, missing: 0
 [PASS] 拖出面板下方会夹到最后一行
 [PASS] 拖在列表上方算空
 [PASS] 滚动后行号跟着偏移
+[PASS] 按住 Shift 向下滚两行仍保留第一行起点
+[PASS] 从末行反向滚回首行框选全部
+[PASS] 半行偏移和面板顶边变化后起点不丢失
+[PASS] block 模式忽略后可单独撤销本人认领
+[PASS] block 恢复后仅保留他人认领
+[PASS] fill 模式忽略后可单独撤销本人认领
+[PASS] fill 恢复后仅保留他人认领
 [PASS] 从下往上拖结果一致
 [PASS] 空列表算空
 [PASS] 行高非法算空
@@ -498,6 +642,20 @@ Member references checked: 4047, missing: 0
 [PASS] 8/8 才打勾
 [PASS] 取出一个取消勾
 [PASS] 填充忽略项排除
+[PASS] 未认领时背包1043个仍为0/4
+[PASS] 无人认领不读取任何背包槽位
+[PASS] 只跟踪本人负责的物品
+[PASS] 旁观者不读取背包
+[PASS] 同物品跨页只计本人认领的填充行
+[PASS] 两人分领不重复扣除已计入的背包
+[PASS] 切换身份后只按新玩家背包分配
+[PASS] 旁观者或无身份不继承背包
+[PASS] 取消本人认领成功
+[PASS] 取消认领后背包不变也回到仓库数量
+[PASS] 缺口只有1时最多抵扣1个
+[PASS] 旁观者只看到仓库实际数量
+[PASS] 仓库超额列表显示4/4且保留真实库存
+[PASS] 已忽略的认领不再检测
 [PASS] 容器拖动不改变建筑列表
 [PASS] 内容缩短后夹紧
 [PASS] 切换任务两页复位
@@ -539,6 +697,14 @@ Member references checked: 4047, missing: 0
 [PASS] 潜影盒物品里的东西（列表写法）也统计
 [PASS] 潜影盒本体算 1 个
 [PASS] 潜影盒里的东西也算
+[PASS] 嵌套投影与实物品种键及数量一致，第1层
+[PASS] 嵌套投影和仓库计数深度一致，第1层
+[PASS] 嵌套投影与实物品种键及数量一致，第2层
+[PASS] 嵌套投影和仓库计数深度一致，第2层
+[PASS] 嵌套投影与实物品种键及数量一致，第3层
+[PASS] 嵌套投影和仓库计数深度一致，第3层
+[PASS] 嵌套投影与实物品种键及数量一致，第4层
+[PASS] 嵌套投影和仓库计数深度一致，第4层
 [PASS] 老格式物品也能统计
 [PASS] 没有 Items 的方块实体不产生材料
 [PASS] 空数据不崩
@@ -561,6 +727,11 @@ Member references checked: 4047, missing: 0
 [PASS] 看板报文带 fill 行
 [PASS] 空潜影盒没有品种后缀
 [PASS] 空盒、木盒和石盒不重复抵扣
+[PASS] 别人认领的指定木盒不抵扣本人的普通盒
+[PASS] 另有空盒时建筑只计一个盒体
+[PASS] 转存后木盒仍只算指定填充
+[PASS] 只收散料时跳过无关盒体签名
+[PASS] 跳过签名仍统计盒内石头
 [PASS] 背包区分空盒与指定内容盒并计入盒内散料
 [PASS] 背包新增空盒后填充收齐
 [PASS] 装了木头的潜影盒带品种后缀
@@ -582,6 +753,10 @@ Member references checked: 4047, missing: 0
 [PASS] 模拟漏斗转移，两个位置一起结算，库存总数不变
 [PASS] 右半箱变化时只读右半
 [PASS] 只框半箱时不读取选区外方块
+[PASS] 先读转入箱不能把34临时算成37并提前打勾
+[PASS] 跨刻转移整批结算，无额外库存版本
+[PASS] 批尾未变也发布批首变化，后续写入不阻塞结算
+[PASS] 持续写入留给下一批，最终库存与实际一致
 [PASS] 中文语言文件已打包
 [PASS] 不再显示固定增量按钮
 [PASS] 配置项的名字和说明都有翻译
@@ -591,7 +766,7 @@ Member references checked: 4047, missing: 0
 [PASS] 配置面板继承 MaLiLib 的 GuiConfigsBase
 [PASS] 面板构造器接收父界面
 [PASS] 快捷键配置项存在
-[PASS] HUD 配置项数量 = 12
+[PASS] HUD 配置项数量 = 15
 [PASS] 中文存档名会被替换成安全字符
 [PASS] 普通服务器地址保持不变
 [PASS] null 用兜底名
@@ -623,17 +798,18 @@ Member references checked: 4047, missing: 0
 [PASS] 全齐时 hasDemand 为假
 [PASS] 空板没有需求
 [PASS] null 也不崩
-[PASS] 单次最多喂 64 种材料
+[PASS] 自动收集不截断第64项之后的材料
+[PASS] 6000行收集目标保留末项
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 的 @Mixin 指向 com.yiyihehe.quickcraft.litematica.QuickLitematicaMaterialLists
-[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 getVisibleMaterialRequests @RETURN
 [PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 hasVisibleMaterialLists @RETURN
+[PASS] cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class 注入 getVisibleMaterialRequests @RETURN
 [PASS] QuickCraft mixin 配置已打进包里
 [SKIP] 没装 QuickCraft，跳过接口核对（mixin 注入点上面已验）
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 的 @Mixin 指向 fi.dy.masa.malilib.gui.GuiBase
-[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 initGui @HEAD
 [PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 extractRenderState @HEAD
+[PASS] cn/materialstockpile/mixin/MixinGuiMainMenuLayout.class 注入 initGui @HEAD
 [PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 已打进包里
 [PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 的 @Mixin 指向 fi.dy.masa.litematica.gui.GuiPlacementConfiguration
 [PASS] cn/materialstockpile/mixin/MixinGuiPlacementConfiguration.class 注入 initGui @RETURN
@@ -682,4 +858,4 @@ Member references checked: 4047, missing: 0
 [PASS] 超出内存保护预算时不发送任何半包
 [PASS] 接收端先检查声明长度
 [PASS] 513 种不同注册物品可提交
-RESULT: 637 passed, 0 failed
+RESULT: 761 passed, 0 failed

@@ -21,7 +21,8 @@ public final class StockpileScanner {
     public static final long MAX_VOLUME = 4_000_000L;
     public static final int BUDGET_PER_TICK = 256;
     public static final int CHUNKS_PER_TICK = 64;
-    private static final Map<ServerLevel, List<TaskData>> watched = new IdentityHashMap<>();
+    private record Watch(TaskData task, WarehouseIndex scan) {}
+    private static final Map<ServerLevel, List<Watch>> watched = new IdentityHashMap<>();
 
     private StockpileScanner() {}
 
@@ -33,10 +34,10 @@ public final class StockpileScanner {
             if (entity instanceof Container) changed(level, entity.getBlockPos());
         });
         ServerChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
-            List<TaskData> tasks = watched.get(level);
+            List<Watch> tasks = watched.get(level);
             if (tasks == null) return;
-            for (TaskData task : tasks) {
-                if (task.scan.unload(chunk.getPos().x(), chunk.getPos().z())) task.dirty = true;
+            for (Watch watch : tasks) {
+                if (watch.scan().unload(chunk.getPos().x(), chunk.getPos().z())) watch.task().dirty = true;
             }
         });
     }
@@ -45,30 +46,37 @@ public final class StockpileScanner {
 
     public static void changed(ServerLevel level, BlockPos pos) {
         if (!level.getServer().isSameThread()) return;
-        List<TaskData> tasks = watched.get(level);
+        List<Watch> tasks = watched.get(level);
         if (tasks == null) return;
-        for (TaskData task : tasks) task.scan.markChanged(pos);
+        for (Watch watch : tasks) watch.scan().markChanged(pos);
+    }
+
+    private static int watch(MinecraftServer server, TaskData task, boolean fill) {
+        if (!task.hasRegion(fill) || (fill ? task.fillRequired : task.required).isEmpty()) return 0;
+        WarehouseIndex index = fill ? task.fillScan : task.scan;
+        ServerLevel level = resolveLevel(server, task.regionDim(fill));
+        if (level == null) {
+            if (!index.waitingForChunk) task.dirty = true;
+            index.dimensionUnavailable();
+            return 0;
+        }
+        watched.computeIfAbsent(level, unused -> new ArrayList<>()).add(new Watch(task, index));
+        return 1;
     }
 
     public static void tick(MinecraftServer server, StockpileState state) {
         clear();
         int active = 0;
         for (TaskData task : state.tasks.values()) {
-            if (!task.hasBox || task.required.isEmpty()) continue;
-            ServerLevel level = resolveLevel(server, task.dim);
-            if (level == null) {
-                task.scan.reset();
-                continue;
-            }
-            watched.computeIfAbsent(level, unused -> new ArrayList<>()).add(task);
-            ++active;
+            active += watch(server, task, false);
+            active += watch(server, task, true);
         }
         if (active == 0) return;
         int budget = Math.max(2, BUDGET_PER_TICK / active);
         int chunks = Math.max(1, CHUNKS_PER_TICK / active);
         for (var entry : watched.entrySet()) {
             WarehouseIndex.Probe probe = new ChunkProbe(entry.getKey());
-            for (TaskData task : entry.getValue()) task.scan.tick(probe, task, budget, chunks);
+            for (Watch watch : entry.getValue()) watch.scan().tick(probe, watch.task(), budget, chunks);
         }
     }
 
@@ -98,7 +106,15 @@ public final class StockpileScanner {
         }
     }
 
-    public static int percent(TaskData task) { return task == null ? 100 : task.scan.percent(); }
+    public static int percent(TaskData task) { return percent(task, false); }
+
+    public static int percent(TaskData task, boolean fill) {
+        if (task == null) return 100;
+        if (fill && task.separateRegions()) {
+            return task.hasRegion(true) && !task.fillRequired.isEmpty() ? task.fillScan.percent() : 100;
+        }
+        return task.hasBox ? task.scan.percent() : 100;
+    }
 
     public static ServerLevel resolveLevel(MinecraftServer server, String dim) {
         if (server == null || dim == null || dim.isBlank()) {

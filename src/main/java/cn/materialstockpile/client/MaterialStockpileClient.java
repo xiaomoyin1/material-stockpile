@@ -1,10 +1,10 @@
 package cn.materialstockpile.client;
 
 import cn.materialstockpile.MaterialStockpile;
-import cn.materialstockpile.net.ClientOps;
 import cn.materialstockpile.net.Payloads;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.Minecraft;
 
 /**
@@ -14,7 +14,7 @@ import net.minecraft.client.Minecraft;
  * 真正的数据都在服务端算好推下来，这里没有任何「以我为准」的逻辑。
  */
 public final class MaterialStockpileClient implements ClientModInitializer {
-    /** 每 200 tick（10 秒）补发一次 hello，防止漏推后一直显示旧数据。 */
+    /** 每 200 tick（10 秒）只校验版本，丢包再补发完整清单。 */
     private static final int RESYNC_INTERVAL_TICKS = 200;
 
     private static int ticks;
@@ -48,6 +48,14 @@ public final class MaterialStockpileClient implements ClientModInitializer {
         }
 
         ClientTickEvents.END_CLIENT_TICK.register(MaterialStockpileClient::tick);
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> mc.execute(MaterialStockpileClient::disconnect));
+    }
+
+    private static void disconnect() {
+        wasInWorld = false;
+        BoardCache.clear();
+        WarehouseHighlight.clear();
+        CompletionNotice.clear();
     }
 
     private static void tick(Minecraft minecraft) {
@@ -59,11 +67,7 @@ public final class MaterialStockpileClient implements ClientModInitializer {
 
         boolean inWorld = minecraft.player != null && minecraft.level != null;
         if (!inWorld) {
-            if (wasInWorld) {
-                wasInWorld = false;
-                BoardCache.clear();
-                WarehouseHighlight.clear();
-            }
+            if (wasInWorld) disconnect();
             return;
         }
 
@@ -76,8 +80,9 @@ public final class MaterialStockpileClient implements ClientModInitializer {
 
         // 玩家背包有变化时快速更新。部分容器操作不会递增版本号，每半秒复核一次。
         if (ticks % 2 == 0) {
-            BoardCache.refreshCarried(minecraft.player.getInventory().getTimesChanged(), ticks % 10 == 0);
+            BoardCache.refreshCarried(ticks % 10 == 0);
         }
+        CompletionNotice.tick(minecraft);
         if ((ticks % RESYNC_INTERVAL_TICKS) == 0) {
             hello();
         }
@@ -85,6 +90,6 @@ public final class MaterialStockpileClient implements ClientModInitializer {
 
     private static void hello() {
         // 只向安装了本模组的服务端请求同步。
-        NetRoute.send(ClientOps.hello());
+        NetRoute.send(BoardCache.hello());
     }
 }

@@ -1,6 +1,7 @@
 package cn.materialstockpile.client;
 
 import cn.materialstockpile.MaterialStockpile;
+import cn.materialstockpile.net.ClientOps;
 import fi.dy.masa.malilib.event.InputEventHandler;
 import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.hotkeys.IHotkeyCallback;
@@ -132,7 +133,7 @@ public final class Keybinds {
                 .replace("LEFT_SUPER", "Win");
     }
 
-    private static void message(String text) {
+    static void message(String text) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player != null) {
             minecraft.player.sendSystemMessage(Component.literal("§e[备货板] §r" + text));
@@ -170,7 +171,22 @@ public final class Keybinds {
         }
     }
 
-    /** 框选完直接按：把当前选区设成当前任务的仓库。 */
+    /** 菜单和快捷键都使用当前任务最后选中的材料页。 */
+    static String bindCurrentRegion() {
+        var board = BoardCache.board();
+        if (board.id.isBlank() || !board.id.equals(BoardCache.selectedId())) return "请先选中任务并等待同步。";
+        boolean fill = BoardCache.fillPageSelected();
+        if (board.locked(fill)) return "仓库已由 " + board.lockOwner(fill) + " 锁定，请先在备货板解锁。";
+        if (!board.supportsRegions && fill) return "容器独立仓库需要服务端更新到 2.44.7。";
+        String list = board.supportsRegions ? (fill ? ClientOps.LIST_FILL : ClientOps.LIST_BLOCK) : null;
+        LitematicaBridge.Outcome outcome = LitematicaBridge.buildRegion(board.id, list);
+        if (outcome.failed()) return outcome.message();
+        if (!NetRoute.send(outcome.json())) return "未连接到备货服务端。";
+        String label = board.supportsRegions ? (fill ? "容器仓库" : "建筑仓库") : "共享仓库";
+        return "已提交" + label + "选区，等待服务端确认。";
+    }
+
+    /** 框选完直接按：把当前选区设成当前页的仓库。 */
     private static final class SetRegionCallback implements IHotkeyCallback {
         @Override
         public boolean onKeyAction(KeyAction action, IKeybind keybind) {
@@ -182,22 +198,7 @@ public final class Keybinds {
                 return false;
             }
 
-            String taskId = BoardCache.selectedId();
-            if (taskId == null || taskId.isBlank()) {
-                message("先在备货板里选一份任务（按 " + displayKey() + " 打开），再按这个键框仓库");
-                return true;
-            }
-
-            LitematicaBridge.Outcome outcome = LitematicaBridge.buildRegion(taskId);
-            if (outcome.failed()) {
-                message(outcome.message());
-                return true;
-            }
-            if (!NetRoute.send(outcome.json())) {
-                message("没连上服务器，也进不了本地模式");
-                return true;
-            }
-            message("已把当前选区设为这份任务的仓库");
+            message(bindCurrentRegion());
             return true;
         }
     }

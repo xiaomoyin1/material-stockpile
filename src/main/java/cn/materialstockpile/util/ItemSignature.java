@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
+import java.util.HexFormat;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BundleContents;
@@ -23,7 +23,7 @@ public final class ItemSignature {
     /** 品种键的分隔符。 */
     public static final char SEPARATOR = '#';
     /** 最多看几层「盒中盒」。 */
-    private static final int MAX_DEPTH = 2;
+    public static final int MAX_DEPTH = 3;
 
     private ItemSignature() {
     }
@@ -53,7 +53,11 @@ public final class ItemSignature {
 
     /** 内容物签名；没有内容（或空盒子）返回 null。 */
     public static String signatureOf(ItemStack stack) {
-        if (stack == null || stack.isEmpty()) {
+        return signatureOf(stack, 0);
+    }
+
+    private static String signatureOf(ItemStack stack, int depth) {
+        if (depth >= MAX_DEPTH || stack == null || stack.isEmpty()) {
             return null;
         }
         try {
@@ -61,7 +65,7 @@ public final class ItemSignature {
             ItemContainerContents container = stack.get(DataComponents.CONTAINER);
             if (container != null) {
                 for (ItemStack inner : container.nonEmptyItemCopyStream().toList()) {
-                    parts.add(describe(inner, 1));
+                    parts.add(describe(inner, depth + 1));
                 }
             }
             BundleContents bundle = stack.get(DataComponents.BUNDLE_CONTENTS);
@@ -77,7 +81,7 @@ public final class ItemSignature {
                 return null;
             }
             parts.sort(String::compareTo);
-            return sha1Hex(String.join(";", parts)).substring(0, 8);
+            return contentId(parts);
         } catch (Throwable t) {
             return null;
         }
@@ -87,7 +91,7 @@ public final class ItemSignature {
         String base = ItemIds.of(stack.getItem());
         String text = base + "*" + stack.getCount();
         if (depth < MAX_DEPTH) {
-            String inner = signatureOf(stack);
+            String inner = signatureOf(stack, depth);
             if (inner != null) {
                 text = text + "(" + inner + ")";
             }
@@ -95,17 +99,14 @@ public final class ItemSignature {
         return text;
     }
 
-    private static String sha1Hex(String text) {
+    /** 投影和实物共用旧版的 8 位品种标识，只格式化需要的四个字节。 */
+    static String contentId(List<String> parts) {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-1");
-            byte[] bytes = digest.digest(text.getBytes(StandardCharsets.UTF_8));
-            StringBuilder builder = new StringBuilder();
-            for (byte value : bytes) {
-                builder.append(String.format(Locale.ROOT, "%02x", value));
-            }
-            return builder.toString();
-        } catch (Throwable t) {
-            return Integer.toHexString(text.hashCode());
+            byte[] bytes = MessageDigest.getInstance("SHA-1")
+                    .digest(String.join(";", parts).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(bytes, 0, 4);
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
         }
     }
 }

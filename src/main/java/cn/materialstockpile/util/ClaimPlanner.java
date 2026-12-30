@@ -23,8 +23,7 @@ public final class ClaimPlanner {
             return 0;
         }
         int mine = row.claimBy(me);
-        int others = row.claimTotal() - mine;
-        return Math.max(mine, row.missing() - others);
+        return (int) Math.min(100_000_000L, (long) mine + Math.max(0, row.warehouseMissing() - row.outstandingTotal()));
     }
 
     /** 每项加 {@code delta}（不超过各自上限），返回「需要提交的变化」。 */
@@ -82,7 +81,7 @@ public final class ClaimPlanner {
             }
             int mine = row.claimBy(me);
             int unclaimed = Math.max(0, row.unclaimedMissing());
-            int target = (int) Math.min((long) row.need(), (long) mine + unclaimed);
+            int target = (int) Math.min(100_000_000L, (long) mine + unclaimed);
             if (target != mine) {
                 plan.put(row.id(), target);
             }
@@ -100,8 +99,8 @@ public final class ClaimPlanner {
             if (row == null) {
                 continue;
             }
-            if (row.claimBy(me) > 0) {
-                plan.put(row.id(), 0);
+            if (row.outstandingBy(me) > 0) {
+                plan.put(row.id(), row.deliveredBy(me));
             }
         }
         return plan;

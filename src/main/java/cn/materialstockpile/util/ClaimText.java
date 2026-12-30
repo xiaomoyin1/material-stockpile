@@ -79,7 +79,10 @@ public final class ClaimText {
             return out;
         }
         for (Board.Claim claim : claims) {
-            out.add("· " + claim.player() + " 认领 " + MaterialAmounts.count(itemId, claim.amount()));
+            String line = "· " + claim.player() + " 认领 " + MaterialAmounts.count(itemId, claim.amount());
+            if (claim.delivered() > 0) line += "　已交 " + MaterialAmounts.count(itemId, claim.delivered())
+                    + "　待交 " + MaterialAmounts.count(itemId, claim.remaining());
+            out.add(line);
         }
         return out;
     }

@@ -20,7 +20,7 @@ import net.minecraft.world.item.ItemStack;
 /**
  * 屏幕左上角的常驻 HUD：当前页进度条和按总需求排列的材料。
  *
- * <p>数据全部来自服务端推送（{@link BoardCache}），所以组里每个人看到的数字是同一份。
+ * <p>服务端推送仓库库存与交付记录，个人背包只在本地叠加。
  * 走 Fabric 的 HudElement 钩子注册，不和别的模组抢 HUD 位置。
  */
 public final class StockpileHud implements GuiCompat.Hud {
@@ -93,35 +93,28 @@ public final class StockpileHud implements GuiCompat.Hud {
     private Board sortedBoard;
     private String sortedPlayer;
     private boolean onlyClaims, claimsFirst, allReady, boxes;
-    private MaterialAmounts.Totals totals;
+    private MaterialAmounts.Totals buildingTotals, fillTotals;
+    private HudOrder.WarehouseStatus warehouseStatus;
+    private String readyText;
+    private Board.Summary progress;
+    private int claimedKinds;
+    private boolean hasClaims;
     private List<Board.Row> sortedRows, sortedFill;
 
     private void prepareRows(Board board, String me, ClientConfig config) {
-        // 按需求从大到小固定顺序：收材料时行不会跳，收齐了才消失
-        // 永远只列还缺的：收齐的行直接消失（和投影 HUD 一样）
-        List<Board.Row> rows = board.sortedByNeed(true);
-        // 忽略的材料不进 HUD
-        rows.removeIf(row -> board.isIgnored(row.id()));
-        boolean complete = board.allComplete();
-        if (complete) {
-            rows = List.of();
-        }
-        if (config.hudOnlyMyClaims && !complete) {
-            rows = HudOrder.claimsOnly(rows, me);
-        }
-        // 自己认领的材料排前面，保留组内的总需求顺序
-        if (config.hudClaimsFirst) {
+        // 个人 HUD 只展示自己的份额，不改动备货板。未完成项按目标量固定排序。
+        Board display = config.hudOnlyMyClaims ? HudOrder.myShare(board, me) : board;
+        this.hasClaims = !display.isEmpty();
+        this.progress = BoardCache.summary(display);
+        List<Board.Row> rows = display.sortedByNeed(true);
+        rows.removeIf(row -> display.isIgnored(row.id()));
+        List<Board.Row> fillRows = display.pendingFillByNeed();
+        if (config.hudClaimsFirst && !config.hudOnlyMyClaims) {
             rows = HudOrder.claimsFirst(rows, me);
-        }
-
-        // 数量变化只更新数字。未齐的填充物和建筑材料都按总需求稳定排列。
-        List<Board.Row> fillRows = board.pendingFillByNeed();
-        if (config.hudOnlyMyClaims) {
-            fillRows = HudOrder.claimsOnly(fillRows, me);
-        }
-        if (config.hudClaimsFirst) {
             fillRows = HudOrder.claimsFirst(fillRows, me);
         }
+        this.claimedKinds = config.hudOnlyMyClaims ? display.rows.size() + display.fillRows.size()
+                : config.hudClaimsFirst ? HudOrder.claimedKinds(rows, me) + HudOrder.claimedKinds(fillRows, me) : 0;
 
         this.sortedBoard = board;
         this.sortedPlayer = me;
@@ -129,15 +122,18 @@ public final class StockpileHud implements GuiCompat.Hud {
         this.claimsFirst = config.hudClaimsFirst;
         this.sortedRows = rows;
         this.sortedFill = fillRows;
-        this.allReady = complete;
+        this.warehouseStatus = CompletionNotice.statusFor(board);
+        this.allReady = this.warehouseStatus.allReady();
+        this.readyText = rows.isEmpty() && fillRows.isEmpty()
+                ? HudOrder.readyText(display, me, this.onlyClaims, this.warehouseStatus) : "";
         this.boxes = this.countsInBoxes(config);
-        this.totals = MaterialAmounts.totals(rows, fillRows, this.boxes, this::maxStackSize);
+        this.buildingTotals = MaterialAmounts.totals(rows, List.of(), this.boxes, this::maxStackSize);
+        this.fillTotals = MaterialAmounts.totals(List.of(), fillRows, this.boxes, this::maxStackSize);
     }
 
     private void render(Minecraft minecraft, ClientConfig config, Board board, GuiGraphicsExtractor graphics) {
         GuiContext ctx = GuiContext.fromGuiGraphics(graphics);
         String me = minecraft.player == null ? "" : minecraft.player.getName().getString();
-        if (config.hudOnlyMyClaims && !board.hasVisibleClaim(me)) return;
         Font font = minecraft.font;
 
         if (this.sortedBoard != board || !me.equals(this.sortedPlayer)
@@ -145,19 +141,17 @@ public final class StockpileHud implements GuiCompat.Hud {
                 || this.boxes != this.countsInBoxes(config)) {
             prepareRows(board, me, config);
         }
+        if (!this.warehouseStatus.hasDemand() || (this.onlyClaims && !this.hasClaims)) return;
         Board.KindCounts counts = BoardCache.kinds(board);
         boolean fill = HudOrder.useFillProgress(BoardCache.fillPageSelected(),
-                !this.sortedRows.isEmpty(), !this.sortedFill.isEmpty(), counts);
+                !this.sortedRows.isEmpty(), !this.sortedFill.isEmpty(), this.progress.kinds());
         // 当前进度对应的材料优先显示。另一类的缺口在下方单列，不再绘制第二条进度。
         List<Board.Row> rows = fill ? this.sortedFill : this.sortedRows;
         List<Board.Row> otherRows = fill ? this.sortedRows : this.sortedFill;
         String otherTitle = fill ? "建筑材料（单独认领）" : "容器填充物（单独认领）";
-        boolean complete = this.allReady;
-
-        // 自己认领的都已经收齐、其它材料还没齐：没必要占着屏幕
-        if (rows.isEmpty() && otherRows.isEmpty() && !complete) {
-            return;
-        }
+        boolean showSummary = rows.isEmpty() && otherRows.isEmpty();
+        MaterialAmounts.Totals totals = fill ? this.fillTotals : this.buildingTotals;
+        String warning = this.warehouseStatus.warning();
         int budget = Math.max(1, config.hudRows);
         int shown = Math.min(rows.size(), budget);
         int shownOther = Math.min(otherRows.size(), Math.max(0, budget - shown));
@@ -165,34 +159,10 @@ public final class StockpileHud implements GuiCompat.Hud {
         // 标题始终给出整个任务的去重总数，不受行数和「只看我认领」过滤影响。
         String title = "材料" + (board.multiplier > 1 ? " ×" + board.multiplier : "")
                 + "　共 " + ItemIds.count(counts.total()) + " 种";
-        // 「我认领 N 项」：只看认领时它就是行数，否则用来提示被截断了多少
-        String claimerSuffix = "";
-        if (config.hudClaimsFirst || config.hudOnlyMyClaims) {
-            int kinds = HudOrder.claimedKinds(rows, me) + HudOrder.claimedKinds(otherRows, me);
-            if (kinds > 0) {
-                claimerSuffix = "（我认领 " + kinds + " 项）";
-            }
-        }
-        String right;
-        int rightColor;
-        if (!board.hasBox) {
-            right = "未设仓库";
-            rightColor = COLOR_MUTED;
-        } else if (!board.boxLoaded) {
-            // 人跑远了区块卸载：数字还是上一轮的，别让玩家以为是新数据
-            right = "仓库未加载";
-            rightColor = COLOR_MUTED;
-        } else if (board.scanPercent < 100) {
-            right = "清点 " + board.scanPercent + "%";
-            rightColor = COLOR_MUTED;
-        } else if (complete) {
-            right = "已齐";
-            rightColor = COLOR_GOOD;
-        } else {
-            String prefix = config.hudOnlyMyClaims ? "我 缺 " : "缺 ";
-            right = prefix + this.totals.missing();
-            rightColor = COLOR_BAD;
-        }
+        String claimerSuffix = this.claimedKinds == 0 ? "" : "（我认领 " + this.claimedKinds + " 项）";
+        String prefix = (this.onlyClaims ? "我·" : "") + (fill ? "容器缺 " : "建筑缺 ");
+        String right = showSummary ? "" : prefix + totals.missing();
+        int rightColor = warning.isEmpty() ? COLOR_BAD : COLOR_ACCENT;
 
         int pad = 4;
         int iconWidth = config.hudShowIcons ? 12 : 0;
@@ -200,7 +170,8 @@ public final class StockpileHud implements GuiCompat.Hud {
         int rowHeight = config.hudShowIcons ? 16 : 11;
         // 宽度按「需求」算：收集过程中数字变短，面板也不会跟着缩
         int contentWidth = Math.max(font.width(title) + 4 + font.width(claimerSuffix) + 8
-                + Math.max(font.width(right), font.width((config.hudOnlyMyClaims ? "我 缺 " : "缺 ") + this.totals.required())), 110);
+                + Math.max(font.width(right), showSummary ? 0 : font.width(prefix + totals.required())), 110);
+        contentWidth = Math.max(contentWidth, Math.max(font.width(warning), font.width(this.readyText)));
 
         for (int i = 0; i < shown; i++) {
             Board.Row row = rows.get(i);
@@ -221,8 +192,8 @@ public final class StockpileHud implements GuiCompat.Hud {
         }
 
         int width = contentWidth + pad * 2;
-        int headerHeight = 14 + 11 + (config.hudShowBar ? 6 : 0);
-        int bodyRows = complete
+        int headerHeight = 14 + 11 + (config.hudShowBar ? 6 : 0) + (warning.isEmpty() ? 0 : 12);
+        int bodyRows = showSummary
                 ? 1
                 : shown + (shownOther > 0 ? shownOther + 1 : 0);
         if (bodyRows < 1) {
@@ -255,12 +226,18 @@ public final class StockpileHud implements GuiCompat.Hud {
         }
         ctx.drawString(font, right, x + width - pad - font.width(right), y + 3, rightColor, false);
 
+        Board.Region region = board.region(fill);
+        boolean verified = region.hasBox() && region.loaded() && region.scanPercent() >= 100;
         drawProgress(ctx, font, x + pad, y + 14, contentWidth, fill ? "填充" : "建筑",
-                fill ? board.fillProgress() : board.progress(), config.hudShowBar);
+                fill ? this.progress.fillProgress() : this.progress.progress(), config.hudShowBar, verified);
 
         int rowY = y + headerHeight;
-        if (complete) {
-            ctx.drawString(font, "材料齐了，可以开工", x + pad, rowY + 4, COLOR_GOOD, false);
+        if (!warning.isEmpty()) {
+            ctx.drawString(font, warning, x + pad, rowY - 11, COLOR_ACCENT, false);
+        }
+        if (showSummary) {
+            ctx.drawString(font, this.readyText, x + pad, rowY + (rowHeight - 8) / 2,
+                    this.allReady ? COLOR_GOOD : warning.isEmpty() ? COLOR_TEXT : COLOR_MUTED, false);
         } else {
             int textOffset = (rowHeight - 8) / 2;
             for (int i = 0; i < shown; i++) {
@@ -347,8 +324,8 @@ public final class StockpileHud implements GuiCompat.Hud {
         });
     }
     private static void drawProgress(GuiContext ctx, Font font, int x, int y, int width,
-                                     String label, double progress, boolean bar) {
-        int color = progress >= 1 ? COLOR_GOOD : COLOR_BAR_FG;
+                                     String label, double progress, boolean bar, boolean verified) {
+        int color = !verified ? COLOR_MUTED : progress >= 1 ? COLOR_GOOD : COLOR_BAR_FG;
         ctx.drawString(font, label + " " + ItemIds.formatPercent(progress), x, y, color, false);
         if (bar) {
             ctx.fill(x, y + 10, x + width, y + 13, COLOR_BAR_BG);

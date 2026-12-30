@@ -3,7 +3,6 @@ package cn.materialstockpile.client;
 import fi.dy.masa.malilib.interfaces.IRenderer;
 import fi.dy.masa.malilib.render.RenderUtils;
 import fi.dy.masa.malilib.util.Color4f;
-import net.minecraft.core.BlockPos;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -16,8 +15,8 @@ final class WarehouseRenderer implements IRenderer {
 
     @Override
     public void onRenderWorldLast(
-            org.joml.Matrix4f arg0,
-            org.joml.Matrix4f arg1) {
+            org.joml.Matrix4f view,
+            org.joml.Matrix4f projection) {
         var boxes = WarehouseHighlight.positions();
         if (boxes.isEmpty()) return;
         try {
@@ -27,12 +26,16 @@ final class WarehouseRenderer implements IRenderer {
             RenderSystem.setShader(net.minecraft.client.renderer.GameRenderer::getPositionColorShader);
             // 1.21 至 1.21.4 的四参数重载默认相机在世界原点。
             var camera = net.minecraft.client.Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+            var frustum = new net.minecraft.client.renderer.culling.Frustum(view, projection);
+            frustum.prepare(camera.x, camera.y, camera.z);
             var builder = Tesselator.getInstance().begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
-            for (BlockPos pos : boxes) {
+            for (var box : boxes) {
+                if (!frustum.isVisible(box.bounds())) continue;
+                var pos = box.pos();
                 RenderUtils.drawBlockBoundingBoxOutlinesBatchedLines(pos, camera, GOLD, 0.003, builder);
             }
-            try (var mesh = builder.buildOrThrow()) {
-                BufferUploader.drawWithShader(mesh);
+            try (var mesh = builder.build()) {
+                if (mesh != null) BufferUploader.drawWithShader(mesh);
             }
         } catch (Exception | LinkageError e) {
             WarehouseHighlight.drawFailed(e);

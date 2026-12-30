@@ -105,6 +105,9 @@ public final class VerifyMod {
             run("容器清点", VerifyMod::checkCounter);
             run("材料条目 -> 需求表", VerifyMod::checkMaterialEntries);
             run("扫描状态机", VerifyMod::checkScanner);
+            run("建筑和容器分别绑定仓库", VerifyMod::checkRegions);
+            run("仓库绑定保护", VerifyMod::checkLocks);
+            run("交付账本与仓库复核", VerifyMod::checkDeliveries);
             run("HUD 锚点", VerifyMod::checkHudAnchor);
             run("主菜单列位置", VerifyMod::checkMenuLayout);
             run("文件名处理", VerifyMod::checkFileName);
@@ -116,6 +119,7 @@ public final class VerifyMod {
             run("框选行区间", VerifyMod::checkRowBand);
             run("材料总品种及去重", VerifyMod::checkKindCounts);
             run("独立进度和容器入库", VerifyMod::checkFillProgress);
+        run("仅本人认领的行计背包", VerifyMod::checkClaimedInventory);
             run("滚动条拖动", VerifyMod::checkScrollBar);
             run("忽略材料", VerifyMod::checkIgnore);
             run("容器填充物", VerifyMod::checkContainerNeeds);
@@ -167,7 +171,7 @@ public final class VerifyMod {
             check("mod id == material_stockpile",
                     "material_stockpile".equals(meta.get("id").getAsString()));
             check("environment == *", "*".equals(meta.get("environment").getAsString()));
-            check("version == 2.44.4", "2.44.4".equals(meta.get("version").getAsString()));
+            check("version == 2.45.1", "2.45.1".equals(meta.get("version").getAsString()));
 
             String mainEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("main").get(0).getAsString();
             String clientEntry = meta.getAsJsonObject("entrypoints").getAsJsonArray("client").get(0).getAsString();
@@ -597,15 +601,20 @@ public final class VerifyMod {
         check("QuickCraft 收集请求只取换算后的缺口", CollectDemand.missingByItem(board.visibleRows()).get(stone) == 152);
         check("按选中项认领不会超过实际缺口", ClaimPlanner.planFill(board.rows, "Steve").get(stone) == 152
                 && ClaimPlanner.planAdd(board.rows, "Steve", 1000).get(stone) == 152);
-        Board bagA = board.withCarried(Map.of(stone, 20));
-        Board bagB = board.withCarried(Map.of(stone, 10));
+        t.setClaim(stone,"Bag",152);
+        t.setClaim("fill",apple,"Bag",10);
+        board = Board.fromJson(t.snapshot().toJson());
+        t.setClaim(stone,"Bag",0);
+        t.setClaim("fill",apple,"Bag",0);
+        Board bagA = board.displayWithCarried("Bag", Map.of(stone, 20));
+        Board bagB = board.displayWithCarried("Bag", Map.of(stone, 10));
         check("背包刷新基于原库存，不累加上一轮背包", bagA.totalMissing() == 132 && bagB.totalMissing() == 142
                 && board.totalMissing() == 152 && bagB.multiplier == 3 && bagB.box[3] == 2);
-        check("背包清空回到仓库库存", board.withCarried(Map.of()).totalMissing() == 152);
-        board.addStored(Map.of(stone, 152, apple, 4));
+        check("背包清空回到仓库库存", board.displayWithCarried("Bag", Map.of()).totalMissing() == 152);
+        board = board.displayWithCarried("Bag", Map.of(stone, 152, apple, 4));
         check("背包抵扣两页缺口，不提前显示已齐", board.totalMissing() == 0 && board.fillTotalMissing() == 6
                 && !board.allComplete() && board.combinedProgress() < 1 && t.missingTotal() == 152);
-        board.addStored(Map.of(apple, 6));
+        board = board.displayWithCarried("Bag", Map.of(stone, 152, apple, 10));
         check("两页都齐后整体进度才到 100%", board.allComplete() && board.combinedProgress() == 1.0);
         t.setClaim(stone, "Alex", 90);
         t.setClaim("fill", apple, "Steve", 9);
@@ -649,7 +658,8 @@ public final class VerifyMod {
         Board shared = overlap.snapshot();
         check("同一种库存只分配一次", shared.totalStored() == 10 && shared.fillTotalMissing() == 6
                 && overlap.missingTotal("fill") == 6);
-        shared.addStored(Map.of(stone, 3));
+        overlap.setClaim("fill", stone, "Bag", 3);
+        shared = overlap.snapshot().displayWithCarried("Bag", Map.of(stone, 3));
         check("同物品两页共享一个仓库缺口", CollectDemand.warehouseTargets(overlap.snapshot()).get(stone) == 6);
         check("背包同种物品只分配一次", shared.totalStored() == 10 && shared.fillTotalMissing() == 3);
         overlap.setIgnored(stone, true);
@@ -693,10 +703,332 @@ public final class VerifyMod {
         return task;
     }
 
+    private static void checkDeliveries() {
+        String dim = "minecraft:overworld", stone = "minecraft:stone";
+        TaskData t = new TaskData();
+        t.id = "contributions";
+        t.importNeeds(Map.of(stone,4),Map.of(stone,8),1);
+        int[] a = {0,64,0,2,64,0}, b = {16,64,0,18,64,0};
+        t.bindRegion("block", dim, a);
+        t.bindRegion("fill", dim, b);
+        var world = new FakeWarehouse();
+        var p = new BlockPos(0,64,0);
+        var q = new BlockPos(16,64,0);
+        var r = new BlockPos(17,64,0);
+        world.stone(p, 0); world.stone(q, 0); world.stone(r, 0);
+        t.scan.tick(world,t,256,64);
+        t.fillScan.tick(world,t,256,64);
+        check("同种分领，甲负责建筑4和容器2，乙负责容器6", t.setClaim("block",stone,"Alex",4)==null
+                && t.setClaim("fill",stone,"Alex",2)==null && t.setClaim("fill",stone,"Steve",6)==null);
+        world.stone(q,2);
+        t.fillScan.markChanged(q);
+        t.fillScan.recordClick("Alex", Map.of(), Map.of(stone,2));
+        check("未核对的点击不提前结算", t.confirmDelivery("fill",stone,"Alex")==0 && t.deliveredBy("fill",stone,"Alex")==0);
+        t.fillScan.tick(world,t,256,64);
+        Board snap = Board.fromJson(t.snapshot().toJson());
+        var row = snap.fillRows.getFirst();
+        check("甲交2后个人缺0乙仍缺6团队缺6", snap.supportsTracking && row.deliveredBy("Alex")==2
+                && row.outstandingBy("Steve")==6 && row.warehouseMissing()==6 && row.unclaimedMissing()==0
+                && row.carriedLimit("Alex")==0 && HudOrder.myShare(snap,"Alex").fillTotalMissing()==0
+                && HudOrder.myShare(snap,"Steve").fillTotalMissing()==6);
+        check("容器交付不会补建筑，同一背包不抵两次", snap.rows.getFirst().outstandingBy("Alex")==4
+                && snap.displayWithCarried("Alex",Map.of(stone,20)).fillTotalMissing()==6);
+        check("自动交付后一笔不能再手动确认",t.confirmDelivery("fill",stone,"Steve")==0);
+        check("按物品定位仅匹配有货的箱子", t.fillScan.matching(java.util.Set.of(stone)).equals(List.of(q))
+                && t.fillScan.matching(java.util.Set.of("minecraft:apple")).isEmpty() && t.scan.matching(java.util.Set.of(stone)).isEmpty());
+        t.dirty=false;
+        long v=t.version;
+        check("同区反向重绑不清库存、不丢索引、不推送",t.bindRegion("fill",dim,new int[]{18,64,0,16,64,0})==null
+                && t.version==v && !t.dirty && t.fillStored.get(stone)==2 && t.fillScan.settled() && t.fillScan.containerCount()==2);
+        world.stone(r,3);
+        t.fillScan.markChanged(r);
+        t.fillScan.tick(world,t,256,64);
+        check("漏斗入库不猜交货人，非认领人不能确认",t.deliveredBy("fill",stone,"Steve")==0
+                && t.confirmDelivery("fill",stone,"Pat")==0 && t.confirmDelivery("fill",stone,"Alex")==0);
+        check("清点后只能确认实际新增的3个", t.confirmDelivery("fill",stone,"Steve")==3
+                && t.confirmDelivery("fill",stone,"Steve")==0 && t.deliveredBy("fill",stone,"Steve")==3);
+        var restored = TaskData.fromJson(t.toJson().toString());
+        check("断线与重启后保留个人交付，首次清点前不能确认", restored.deliveredBy("fill",stone,"Alex")==2
+                && restored.deliveredBy("fill",stone,"Steve")==3 && restored.confirmDelivery("fill",stone,"Steve")==0);
+        restored.fillScan.tick(world,restored,256,64);
+        check("重启后不重复确认",restored.confirmDelivery("fill",stone,"Steve")==0);
+        world.stone(q,0);
+        restored.fillScan.markChanged(q);
+        restored.fillScan.tick(world,restored,256,64);
+        var loss=restored.snapshot().fillRows.getFirst();
+        check("取出后新增2个团队缺口，已交者不返工",loss.unclaimedMissing()==2 && loss.outstandingBy("Alex")==0
+                && loss.outstandingBy("Steve")==3 && ClaimPlanner.allowedFor(loss,"Pat")==2
+                && restored.setClaim("fill",stone,"Pat",3)!=null && restored.setClaim("fill",stone,"Pat",2)==null);
+        check("撤销只释放待交数量，已交保留",restored.setClaim("fill",stone,"Steve",0)==null
+                && restored.claimedBy("fill",stone,"Steve")==3 && restored.deliveredBy("fill",stone,"Steve")==3);
+        restored.fillScan.unload(1,0);
+        check("卸载后不能确认或定位，保留上次库存",restored.confirmDelivery("fill",stone,"Pat")==0
+                && restored.fillScan.matching(java.util.Set.of(stone)).isEmpty() && restored.fillStored.get(stone)==3);
+        TaskData shared=new TaskData();
+        shared.importNeeds(Map.of(stone,4),Map.of(stone,8),1);
+        shared.applyRegion(dim,a,4000000);
+        world.stone(p,1);
+        shared.scan.tick(world,shared,256,64);
+        shared.setClaim("block",stone,"Alex",3);
+        shared.setClaim("fill",stone,"Alex",8);
+        check("认领前已有库存不能确认",shared.confirmDelivery("block",stone,"Alex")==0);
+        world.stone(p,6);
+        shared.scan.markChanged(p);
+        shared.scan.recordClick("Alex", Map.of(stone,1), Map.of(stone,6));
+        shared.scan.tick(world,shared,256,64);
+        check("共享仓同笔交货先建筑3再容器2",shared.deliveredBy("block",stone,"Alex")==3
+                && shared.deliveredBy("fill",stone,"Alex")==2 && shared.confirmDelivery("fill",stone,"Alex")==0);
+        long before=shared.version;
+        shared.bindRegion("fill",dim,a);
+        shared.applyRegion(dim,a,4000000);
+        check("共享和旧版重复绑定不清仓",shared.version==before && shared.scan.settled() && shared.stored.get(stone)==6);
+        shared.scan.recordClick("Alex", Map.of(stone,6), Map.of(stone,10));
+        shared.scan.markChanged(p);
+        shared.scan.tick(world,shared,256,64);
+        world.stone(p,9);
+        shared.scan.markChanged(p);
+        shared.scan.tick(world,shared,256,64);
+        check("净增为零的点击不会抵扣下一批漏斗入库",shared.deliveredBy("fill",stone,"Alex")==2
+                && shared.confirmDelivery("fill",stone,"Alex")==3);
+        TaskData clicks=warehouse(0,64,0,2,64,0);
+        world.stone(p,0);
+        clicks.scan.tick(world,clicks,256,64);
+        clicks.setClaim(stone,"Alex",2);
+        clicks.setClaim(stone,"Steve",6);
+        clicks.scan.recordClick("Alex",Map.of(),Map.of(stone,2));
+        clicks.scan.recordClick("Alex",Map.of(stone,2),Map.of());
+        clicks.scan.recordClick("Steve",Map.of(),Map.of(stone,2));
+        world.stone(p,2);
+        clicks.scan.markChanged(p);
+        clicks.scan.tick(world,clicks,256,64);
+        check("同刻甲放回再取走后乙入库，交付只算乙", clicks.deliveredBy("block",stone,"Alex")==0
+                && clicks.deliveredBy("block",stone,"Steve")==2);
+        clicks.setIgnored(stone,true);
+        clicks.setIgnored(stone,false);
+        clicks.scan.recordClick("Alex",Map.of(stone,2),Map.of(stone,4));
+        world.stone(p,4);
+        clicks.scan.markChanged(p);
+        clicks.scan.tick(world,clicks,256,64);
+        check("取消忽略后的首笔入库立即生效",clicks.deliveredBy("block",stone,"Alex")==2);
+        clicks.setClaim(stone,"Pat",4);
+        clicks.scan.recordClick("Steve",Map.of(stone,4),Map.of(stone,6));
+        clicks.scan.recordClick("Pat",Map.of(stone,6),Map.of(stone,8));
+        world.stone(p,6);
+        clicks.scan.markChanged(p);
+        clicks.scan.tick(world,clicks,256,64);
+        check("多人同时交货净增不足时不猜归属，实际增量只能确认一次",
+                clicks.deliveredBy("block",stone,"Steve")==2 && clicks.deliveredBy("block",stone,"Pat")==0
+                && clicks.confirmDelivery("block",stone,"Pat")==2 && clicks.confirmDelivery("block",stone,"Steve")==0);
+        var idle=warehouse(0,0,0,47,0,0);
+        for (int i=0;i<3;i++) idle.scan.tick(world,idle,2,1);
+        idle.dirty=false;
+        for(int i=0;i<408;i++) idle.scan.tick(world,idle,2,1);
+        check("空仓跨刻复核两次不重复推送",!idle.dirty && idle.scan.percent()==100);
+        idle.scan.refresh();
+        for(int i=0;i<3;i++)idle.scan.tick(world,idle,2,1);
+        check("显式重扫必须推送结束状态",idle.dirty && idle.scan.percent()==100);
+    }
+
+    private static com.google.gson.JsonObject lockRequest(TaskData task, boolean fill, boolean lock) {
+        String json = ClientOps.lockRegion(task.snapshot(), fill, lock);
+        return com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+    }
+
+    private static void checkLocks() {
+        String dim = "minecraft:overworld", stone = "minecraft:stone";
+        int[] a = {0,64,0,2,64,0}, b = {16,64,0,18,64,0}, c={33,64,0,34,64,0};
+        var alex=java.util.UUID.randomUUID();
+        var steve=java.util.UUID.randomUUID();
+        var state = new StockpileState();
+        TaskData task=state.ensureTask("locked");
+        task.importNeeds(Map.of(stone,4),Map.of(stone,8),1);
+        state.select("Alex",task.id);
+        check("未绑定仓不能上锁",task.changeLock(lockRequest(task,false,true),alex,"Alex",false)!=null
+                && !task.hasLockedRegion());
+        check("新版分仓请求开启自动锁定，旧版指令保持原格式",ClientOps.region(task.id,"fill",dim,b).contains("lockAfterBind")
+                && !ClientOps.region(task.id,dim,b).contains("lockAfterBind") && !Board.fromJson("{}").supportsLocks);
+        check("容器先绑定自动锁定，未绑定建筑仓不受影响",task.bindAndLock("fill",dim,b,alex,"Alex")==null
+                && task.lockOwner(true).equals("Alex") && task.lockOwner(false).isEmpty());
+        check("锁定容器仓后仍可独立绑定建筑仓",task.bindAndLock("block",dim,a,steve,"Steve")==null
+                && task.lockOwner(false).equals("Steve") && task.lockOwner(true).equals("Alex"));
+        var world=new FakeWarehouse();
+        var pa=new BlockPos(1,64,0);
+        var pb=new BlockPos(16,64,0);
+        world.stone(pa,1); world.stone(pb,3);
+        task.scan.tick(world,task,256,64);
+        task.fillScan.tick(world,task,256,64);
+        check("上锁后正常清点与认领",task.fillStored.get(stone)==3 && task.stored.get(stone)==1
+                && task.setClaim("fill",stone,"Alex",5)==null);
+        var personal=task.snapshot().displayWithCarried("Alex",Map.of(stone,5));
+        var roundTrip=Board.fromJson(personal.toJson());
+        check("个人快照和网络往返保留两把锁且不发送玩家UUID",personal.locked(true) && roundTrip.supportsLocks
+                && roundTrip.lockOwner(true).equals("Alex") && roundTrip.lockOwner(false).equals("Steve")
+                && !personal.toJson().contains(alex.toString()) && !personal.toJson().contains(steve.toString()));
+        long version=task.version;
+        check("锁定后拒绝改绑解绑及旧版覆盖",task.clearRegion("fill")!=null && task.bindRegion("fill",dim,c)!=null
+                && task.bindAndLock("block",dim,c,alex,"Alex")!=null && !task.applyRegion(dim,c,4000000)
+                && task.version==version && task.fillStored.get(stone)==3 && task.stored.get(stone)==1);
+        check("同位置重复绑定不抢锁不重扫",task.bindAndLock("fill",dim,b,steve,"Steve")==null
+                && task.version==version && task.lockOwner(true).equals("Alex") && task.fillScan.settled());
+        check("锁定任务不能直接删除，玩家选择保留",!state.removeTask(task.id) && state.selectedTask("Alex")==task);
+        var unlock=lockRequest(task,true,false);
+        check("重名不同UUID不能解锁",task.changeLock(unlock,steve,"Alex",false)!=null && task.version==version);
+        var wrong=unlock.deepCopy();
+        wrong.getAsJsonObject("area").addProperty("dim","minecraft:the_nether");
+        check("拒绝过期坐标和不完整请求", task.changeLock(wrong,alex,"Alex",false)!=null
+                && task.changeLock(new com.google.gson.JsonObject(),alex,"Alex",false)!=null && task.version==version);
+        world.stone(pb,5);
+        task.fillScan.markChanged(pb);
+        task.fillScan.recordClick("Alex",Map.of(stone,3),Map.of(stone,5));
+        task.fillScan.tick(world,task,256,64);
+        check("锁定不影响自动交货和高亮", task.deliveredBy("fill",stone,"Alex")==2
+                && task.fillScan.matching(java.util.Set.of(stone)).equals(List.of(pb)));
+        check("库存变化后锁定者可解锁，仅释放容器仓锁",task.changeLock(unlock,alex,"Renamed",false)==null
+                && task.lockOwner(true).isEmpty() && task.lockOwner(false).equals("Steve")
+                && task.fillStored.get(stone)==5 && task.fillScan.settled() && task.deliveredBy("fill",stone,"Alex")==2);
+        check("未锁定页不能合并进另一页已锁定的仓库", task.bindRegion("fill",dim,a)!=null && task.separateRegions());
+        check("手动重新上锁后旧解锁操作失效",task.changeLock(lockRequest(task,true,true),alex,"Alex",false)==null
+                && task.changeLock(unlock,alex,"Alex",false)!=null && task.snapshot().locked(true));
+        var restored=TaskData.fromJson(task.toJson().toString());
+        check("重启保留两仓锁与锁定者身份",restored.snapshot().lockRevision==task.snapshot().lockRevision
+                && restored.lockOwner(false).equals("Steve") && restored.lockOwner(true).equals("Alex")
+                && restored.changeLock(lockRequest(restored,true,false),steve,"Steve",false)!=null);
+        check("管理员可代为解锁且不会自动解绑",restored.changeLock(lockRequest(restored,true,false),steve,"Steve",true)==null
+                && restored.hasRegion(true) && restored.lockOwner(true).isEmpty() && !restored.lockOwner(false).isEmpty());
+        check("解绑无锁页保留另一页的锁",restored.clearRegion("fill")==null && restored.hasLockedRegion()
+                && restored.clearRegion("block")!=null && restored.lockOwner(false).equals("Steve"));
+        task.importNeeds(Map.of(stone,5),Map.of(stone,9),1);
+        task.setMultiplier(2); task.refreshRegion(true);
+        check("重新导入、调倍数和重新清点保留锁",task.snapshot().locked(true) && task.snapshot().locked(false));
+        check("两页分别解锁后可删除",task.changeLock(lockRequest(task,true,false),alex,"Alex",false)==null
+                && task.changeLock(lockRequest(task,false,false),steve,"Steve",false)==null && state.removeTask(task.id));
+        TaskData legacy = new TaskData();
+        legacy.id="old";
+        legacy.required.put(stone,4);
+        legacy.applyRegion(dim,a,4000000);
+        var old=legacy.toJson();
+        old.remove("lockRevision");
+        legacy=TaskData.fromJson(old);
+        check("旧档默认不锁，手动锁定共享仓两页生效", !legacy.hasLockedRegion()
+                && legacy.changeLock(lockRequest(legacy,true,true),alex,"Alex",false)==null
+                && legacy.snapshot().locked(false) && legacy.snapshot().locked(true));
+        check("共享锁禁止旧版覆盖和从任一页拆仓", !legacy.applyRegion(dim,c,4000000)
+                && legacy.clearRegion("block")!=null && legacy.bindRegion("fill",dim,b)!=null);
+        check("共享仓解锁后允许拆分和重新合并",legacy.changeLock(lockRequest(legacy,false,false),alex,"Alex",false)==null
+                && legacy.bindRegion("fill",dim,b)==null && legacy.bindAndLock("fill",dim,a,steve,"Steve")==null
+                && !legacy.separateRegions() && legacy.lockOwner(true).equals("Steve") && legacy.lockOwner(false).equals("Steve"));
+    }
+
+    private static void checkRegions() {
+        String dim = "minecraft:overworld", nether = "minecraft:the_nether";
+        String stone = "minecraft:stone", apple = "minecraft:apple";
+        int[] a = {3,64,3,1,64,1}, b = {18,64,2,16,64,1};
+        var state = new StockpileState();
+        TaskData task = state.ensureTask("dual");
+        state.select("Steve",task.id);
+        task.importNeeds(Map.of(stone,4),Map.of(stone,8,apple,5),1);
+        check("新建任务先绑容器仓", task.bindRegion("fill",dim,b)==null && task.hasRegion(true)
+                && !task.hasBox && task.separateRegions() && state.catalogue().find(task.id).hasBox());
+        var pending=task.snapshot();
+        check("未绑定的建筑仓不会借用容器仓", !pending.region(false).hasBox() && pending.region(true).hasBox()
+                && pending.region(true).box()[0]==16 && pending.region(true).scanPercent()==0);
+        check("旧客户端不能覆盖分仓", !task.applyRegion(dim,a,StockpileScanner.MAX_VOLUME));
+        FakeWarehouse world = new FakeWarehouse();
+        var pa = new BlockPos(2,64,2);
+        var pb = new BlockPos(17,64,1);
+        world.boxes.put(pa,new StubContainer(new ItemStack(Items.STONE,10), new ItemStack(Items.APPLE,63)));
+        world.boxes.put(pb,new StubContainer(new ItemStack(Items.STONE,3), new ItemStack(Items.APPLE,1)));
+        world.stone(new BlockPos(7,64,1),64);
+        task.scan.tick(world,task,4,4);
+        task.fillScan.tick(world,task,4,4);
+        check("只扫容器仓且排除两仓之间的箱子", world.reads==1 && task.missingTotal()==4
+                && task.missingTotal("fill")==9 && task.fillStored.get(stone)==3);
+        check("分仓分别认领同物品", task.setClaim("block",stone,"Steve",4)==null
+                && task.setClaim("fill",stone,"Alex",5)==null && task.setClaim("fill",stone,"Steve",1)!=null);
+        check("后绑建筑仓保留原容器库存", task.bindRegion("block",dim,a)==null && task.fillStored.get(stone)==3
+                && task.fillScan.containerCount()==1 && task.regionBox(false)[0]==1);
+        task.scan.tick(world,task,4,4);
+        task.fillScan.tick(world,task,4,4);
+        Board both = Board.fromJson(task.snapshot().toJson());
+        check("建筑仓超额不会补容器仓同一材料", both.totalMissing()==0 && both.fillTotalMissing()==9
+                && both.rows.getFirst().stored()==10 && task.fillStored.get(stone)==3 && !task.stored.containsKey(apple));
+        check("分仓目录的两种进度独立", state.catalogue().find(task.id).buildProgress()==1.0
+                && state.catalogue().find(task.id).fillProgress()==4.0/13);
+        check("两套坐标随快照同步", both.supportsRegions && both.separateRegions()
+                && both.region(true).box()[0]==16 && both.region(false).box()[0]==1
+                && both.region(true).scanPercent()==100 && both.region(false).scanPercent()==100);
+        var personal = both.displayWithCarried("Alex",Map.of(stone,5,apple,5));
+        check("分仓个人视图保留区域且只抵扣本人认领", personal.fillTotalMissing()==4
+                && personal.region(true).box()[0]==16 && personal.supportsRegions
+                && Board.fromJson(personal.toJson()).fillTotalMissing()==9);
+        check("忽略建筑不会把建筑仓库存挪给容器", task.setIgnored("block",stone,true)
+                && task.missingTotal("fill")==9 && task.setIgnored("block",stone,false));
+        var highlight = new WarehouseHighlight.Region(personal,true);
+        check("独立高亮只覆盖所选仓库，切页停止", highlight.contains(17,64,1) && !highlight.contains(2,64,2)
+                && highlight.matches(both,dim,true) && !highlight.matches(both,dim,false));
+        task.refreshRegion(true);
+        check("重新清点只重启当前仓库", task.snapshot().region(true).scanPercent()==0 && task.scan.percent()==100
+                && task.scan.containerCount()==1 && task.fillStored.get(stone)==3);
+        task.fillScan.tick(world,task,4,4);
+        check("卸载一侧不干扰另一仓", task.fillScan.unload(1,0) && !task.scan.unload(1,0)
+                && !task.snapshot().region(true).loaded() && task.snapshot().region(false).loaded());
+        world.stone(pa,1);
+        task.scan.markChanged(pa);
+        task.scan.tick(world,task,4,4);
+        check("一仓未加载时另一仓可继续更新", task.stored.get(stone)==1 && task.fillStored.get(stone)==3);
+        var restored = new StockpileState();
+        restored.fromJson(state.toJson());
+        TaskData copy = restored.selectedTask("Steve");
+        check("存档重载保留两套区域与认领，库存重新清点", copy.separateRegions() && copy.hasRegion(true)
+                && copy.regionBox(true)[0]==16 && copy.regionBox(false)[0]==1 && copy.stored.isEmpty()
+                && copy.fillStored.isEmpty() && copy.claimedBy("fill",stone,"Alex")==5 && copy.claimedBy("block",stone,"Steve")==4);
+        copy.scan.tick(world,copy,32,16);
+        copy.fillScan.tick(world,copy,32,16);
+        check("重载后分仓实扫", copy.stored.get(stone)==1 && copy.fillStored.get(stone)==3);
+        String before = copy.toJson().toString();
+        check("部分重叠、超大、缺坐标和无效页均拒绝且不改原值",
+                copy.bindRegion("fill",dim,new int[]{3,64,3,10,65,4})!=null
+                && copy.bindRegion("fill",dim,new int[]{0,0,0,400,400,400})!=null
+                && copy.bindRegion("fill",dim,new int[3])!=null && copy.bindRegion("other",dim,b)!=null
+                && before.equals(copy.toJson().toString()) && copy.fillStored.get(stone)==3);
+        check("不同维度允许相同坐标", copy.bindRegion("fill",nether,a)==null && copy.separateRegions()
+                && copy.regionDim(true).equals(nether) && copy.regionDim(false).equals(dim) && copy.stored.get(stone)==1);
+        check("清除建筑仓保留容器仓与双方认领", copy.clearRegion("block")==null && !copy.hasBox
+                && copy.hasRegion(true) && copy.claimedBy("fill",stone,"Alex")==5 && copy.claimedBy("block",stone,"Steve")==4);
+        check("解除最后一页后回到未绑定", copy.clearRegion("fill")==null && !copy.hasBox
+                && !copy.separateRegions() && !copy.snapshot().region(true).hasBox());
+        copy.bindRegion("block",dim,a);
+        check("先绑建筑仓，容器未绑定状态也能存档", !TaskData.fromJson(copy.toJson()).snapshot().region(true).hasBox()
+                && TaskData.fromJson(copy.toJson()).separateRegions());
+        check("完全相同的选区合为共享仓", copy.bindRegion("fill",dim,new int[]{1,64,1,3,64,3})==null && !copy.separateRegions());
+        world.stone(pa,6);
+        copy.scan.tick(world,copy,10,4);
+        copy.fillScan.tick(world,copy,10,4);
+        check("共享仓仅清点一次并按建筑优先分配", copy.storedTotal()==4 && copy.storedTotal("fill")==2
+                && copy.fillScan.containerCount()==0 && !copy.toJson().has("fillRegion"));
+        TaskData legacy = TaskData.fromJson(copy.toJson());
+        legacy.scan.tick(world,legacy,10,4);
+        check("旧档默认共享，改容器仓保留建筑仓", !legacy.separateRegions() && legacy.bindRegion("fill",dim,b)==null
+                && legacy.storedTotal()==6 && legacy.storedTotal("fill")==0 && legacy.box[0]==1);
+        TaskData reverse = TaskData.fromJson(copy.toJson());
+        reverse.scan.tick(world,reverse,10,4);
+        check("旧档改建筑仓时原区域留给填充", reverse.bindRegion("block",dim,b)==null
+                && reverse.regionBox(true)[0]==1 && reverse.storedTotal("fill")==6 && reverse.storedTotal()==0);
+        check("调整倍数不改变两仓", reverse.setMultiplier(2)==null && reverse.regionBox(true)[0]==1
+                && reverse.regionBox(false)[0]==16 && reverse.storedTotal("fill")==6);
+        var msg = com.google.gson.JsonParser.parseString(ClientOps.region("dual","fill",dim,b)).getAsJsonObject();
+        check("分仓报文独立于旧仓库指令", msg.get("op").getAsString().equals(ClientOps.PAGE_REGION)
+                && msg.get("list").getAsString().equals("fill") && msg.getAsJsonArray("box").get(0).getAsInt()==18
+                && !ClientOps.PAGE_REGION.equals(ClientOps.REGION) && ClientOps.clearRegion("dual","block").contains("clear_region")
+                && ClientOps.refresh("dual","fill").contains("fill"));
+    }
+
     private static void checkScanner() {
         FakeWarehouse probe = new FakeWarehouse();
         TaskData task = warehouse(0, 0, 0, 99, 99, 99);
         String stone = "minecraft:stone";
+        check("有仓库时首次扫描前进度为零，未框选时不显示清点", task.snapshot().scanPercent == 0
+                && new TaskData().snapshot().scanPercent == 100);
         BlockPos first = new BlockPos(0, 0, 0);
         for (int i = 0; i < 100; ++i) probe.stone(new BlockPos(i, 0, i), 1);
         probe.stone(new BlockPos(1, 100, 1), 10);
@@ -758,6 +1090,32 @@ public final class VerifyMod {
         int n = sparse.chunks;
         huge.scan.tick(sparse, huge, 256, 64);
         check("超大选区不触碰任何区块", huge.boxVolume() > StockpileScanner.MAX_VOLUME && n == sparse.chunks);
+
+        TaskData retry = warehouse(0,0,0,1,0,0);
+        FakeWarehouse retryWorld = new FakeWarehouse();
+        retryWorld.stone(first, 9);
+        retry.scan.tick(retryWorld, retry, 4, 4);
+        retry.dirty = false;
+        retry.scan.refresh();
+        check("手动刷新保留库存并标明扫描尚未完成", retry.stored.get(stone) == 9 && retry.snapshot().scanPercent == 0);
+        retry.scan.tick(retryWorld, retry, 4, 4);
+        check("库存不变也通知首次清点完成", retry.dirty && retry.snapshot().scanPercent == 100);
+        check("仓库更新只推送变化任务的详情", StockpileServer.shouldSendDetail(retry, true)
+                && !StockpileServer.shouldSendDetail(huge, true) && !StockpileServer.shouldSendDetail(null, true)
+                && StockpileServer.shouldSendDetail(huge, false) && StockpileServer.shouldSendDetail(null, false));
+        StockpileState state = new StockpileState();
+        state.tasks.put("retry", retry);
+        retry.dirty = false;
+        StockpileScanner.tick(null, state);
+        check("维度不可用时保留库存并报告仓库未加载", retry.dirty && !retry.snapshot().boxLoaded
+                && retry.stored.get(stone) == 9 && retry.scan.containerCount() == 0);
+        retry.dirty = false;
+        StockpileScanner.tick(null, state);
+        retry.scan.refresh();
+        check("缺失维度不重复推送，刷新时也不会误报加载", !retry.dirty && !retry.snapshot().boxLoaded);
+        retry.scan.tick(retryWorld, retry, 4, 4);
+        check("维度恢复后重建索引并推送同数量库存", retry.dirty && retry.snapshot().boxLoaded
+                && retry.stored.get(stone) == 9 && retry.scan.containerCount() == 1);
     }
 
     private static void checkHudAnchor() {
@@ -974,6 +1332,23 @@ public final class VerifyMod {
         check("只看认领：空名字返回空", HudOrder.claimsOnly(sorted, "").isEmpty());
         check("只看认领：null 名字返回空", HudOrder.claimsOnly(sorted, null).isEmpty());
         check("只看认领：null 列表返回空", HudOrder.claimsOnly(null, "Steve").isEmpty());
+
+        var team = new Board();
+        var shares = List.of(new Board.Claim("Alex",2), new Board.Claim("Steve",6));
+        team.rows.add(new Board.Row("stone",8,0,shares));
+        team.fillRows.add(new Board.Row("wood",8,0,shares));
+        team.rows.add(new Board.Row("sand",8,0,shares));
+        team.ignored.add("sand");
+        Board view = team.displayWithCarried("Alex", Map.of("stone",1,"wood",2));
+        var mine = HudOrder.myShare(view,"Alex");
+        check("个人HUD只显示本人2个份额，缺1个进度50%", mine.rows.size()==1 && mine.totalNeed()==2
+                && mine.totalMissing()==1 && mine.summary().progress()==0.5 && mine.summary().fillProgress()==1.0);
+        check("本人填充已齐不影响团队剩余6个", mine.pendingFillByNeed().isEmpty() && view.fillTotalMissing()==6
+                && view.summary().fillTotalMissing()==6 && view.summary().progress()==0.125 && !view.allComplete());
+        check("无认领者不显示个人份额", HudOrder.myShare(view,"Pat").isEmpty());
+        team.rows.set(0, new Board.Row("stone",8,7,shares));
+        check("个人缺口不超过仓库剩余缺口", HudOrder.myShare(team,"Alex").totalMissing()==1
+                && HudOrder.myShare(team.displayWithCarried("Alex",Map.of("stone",1)), "Alex").totalMissing()==0);
     }
 
     // ------------------------------------------------------------------
@@ -1251,11 +1626,14 @@ public final class VerifyMod {
         check("null 也不崩", CollectDemand.missingByItem(null).isEmpty());
 
         List<Board.Row> many = new ArrayList<>();
-        for (int i = 0; i < CollectDemand.MAX_ITEMS + 10; i++) {
+        for (int i = 0; i < 6000; i++) {
             many.add(new Board.Row("minecraft:test_" + i, 10, 0, List.of()));
         }
-        check("单次最多喂 " + CollectDemand.MAX_ITEMS + " 种材料",
-                CollectDemand.missingByItem(many).size() == CollectDemand.MAX_ITEMS);
+        check("自动收集不截断第64项之后的材料", CollectDemand.missingByItem(many).size()==6000);
+        Board longBoard = new Board();
+        longBoard.rows.addAll(many);
+        check("6000行收集目标保留末项",CollectDemand.collectTargets(longBoard,"Alex",false,true,false)
+                .get("minecraft:test_5999")==10);
 
         // 2) 我们 mixin 的注入点（字节码里读，不依赖 QuickCraft 在不在）
         checkMixin("cn/materialstockpile/mixin/MixinQuickCraftMaterialLists.class",
@@ -1295,7 +1673,8 @@ public final class VerifyMod {
             task.stored.put("minecraft:stone", 32);
             Board beforeBag = task.snapshot();
             Map<String, Integer> targets = CollectDemand.warehouseTargets(beforeBag);
-            beforeBag.addStored(Map.of("minecraft:stone", 20));
+            task.setClaim("minecraft:stone", "Bag", 20);
+            beforeBag = task.snapshot().displayWithCarried("Bag", Map.of("minecraft:stone", 20));
             check("QuickCraft 接收仓库缺口，背包只由收集器扣一次",
                     targets.get("minecraft:stone") == 160 && beforeBag.totalMissing() == 140);
             List<Object> requests = new ArrayList<>();
@@ -1337,6 +1716,37 @@ public final class VerifyMod {
         TaskData half = warehouse(15,64,3,15,64,3);
         half.scan.tick(world, half, 10, 4);
         check("只框半箱时不读取选区外方块", half.stored.get("minecraft:stone") == 10 && world.reads == 6);
+
+        String stone = "minecraft:stone";
+        TaskData split = warehouse(15,64,3,16,64,3);
+        split.required.put(stone, 36);
+        world.stone(left, 13);
+        world.stone(right, 21);
+        split.scan.tick(world, split, 10, 4);
+        long version = split.version;
+        int reads = world.reads;
+        split.dirty = false;
+        world.stone(left, 10);
+        world.stone(right, 24);
+        split.scan.markChanged(right);
+        split.scan.markChanged(left);
+        split.scan.tick(world, split, 1, 4);
+        check("先读转入箱不能把34临时算成37并提前打勾", world.reads == reads + 1 && split.stored.get(stone) == 34
+                && split.missingTotal() == 2 && !split.dirty && split.version == version);
+        split.scan.tick(world, split, 1, 4);
+        check("跨刻转移整批结算，无额外库存版本", world.reads == reads + 2 && split.stored.get(stone) == 34
+                && !split.dirty && split.version == version);
+
+        world.stone(right, 25);
+        split.scan.markChanged(right);
+        split.scan.markChanged(left);
+        split.scan.tick(world, split, 1, 4);
+        world.stone(right, 26);
+        split.scan.markChanged(right);
+        split.scan.tick(world, split, 1, 4);
+        check("批尾未变也发布批首变化，后续写入不阻塞结算", split.stored.get(stone) == 35 && split.version == version + 1);
+        split.scan.tick(world, split, 1, 4);
+        check("持续写入留给下一批，最终库存与实际一致", split.stored.get(stone) == 36 && split.version == version + 2);
     }
 
     // 滚动条拖动换算
@@ -1487,6 +1897,28 @@ public final class VerifyMod {
         check("潜影盒本体算 1 个", shulkerBody == 1);
         check("潜影盒里的东西也算", shulkerOut.getOrDefault("minecraft:diamond_block", 0) == 5);
 
+        var nested = itemEntry("minecraft:stone", 5).getCompoundOrEmpty("item");
+        var liveStack = new ItemStack(Items.STONE, 5);
+        for (int layer = 1; layer <= 4; layer++) {
+            liveStack = shulkerOf(liveStack);
+            var slot = new net.minecraft.nbt.CompoundTag();
+            slot.put("item", nested);
+            slot.putInt("slot", 0);
+            var contents = new net.minecraft.nbt.ListTag();
+            contents.add(slot);
+            var nestedComponents = new net.minecraft.nbt.CompoundTag();
+            nestedComponents.put("minecraft:container", contents);
+            nested = itemEntry("minecraft:shulker_box",1).getCompoundOrEmpty("item");
+            nested.put("components",nestedComponents);
+            var result = new HashMap<String,Integer>();
+            ContainerNeeds.countStack(nested,result,0);
+            var observed = new HashMap<String,Integer>();
+            ContainerCounter.countContainer(new StubContainer(liveStack), observed, result.keySet(), result.keySet());
+            check("嵌套投影与实物品种键及数量一致，第" + layer + "层", result.equals(observed));
+            check("嵌套投影和仓库计数深度一致，第" + layer + "层",
+                    result.getOrDefault("minecraft:stone",0) == (layer<=ContainerCounter.MAX_DEPTH ? 5 : 0));
+        }
+
         // 老格式（没有 item 子标签、Count 大写）也要能读
         net.minecraft.nbt.CompoundTag legacy = new net.minecraft.nbt.CompoundTag();
         legacy.putString("id", "minecraft:redstone");
@@ -1550,16 +1982,33 @@ public final class VerifyMod {
                 totals, java.util.Set.of(generic, woodKey), java.util.Set.of(generic, woodKey));
         check("空盒、木盒和石盒不重复抵扣", totals.getOrDefault(generic, 0) == 1
                 && totals.getOrDefault(woodKey, 0) == 1);
+        var splitBoard = new Board();
+        splitBoard.rows.add(new Board.Row(generic,1,0,List.of(new Board.Claim("Alex",1))));
+        splitBoard.fillRows.add(new Board.Row(woodKey,1,0,List.of(new Board.Claim("Steve",1))));
+        var alex = new cn.materialstockpile.client.CarriedInventory(splitBoard,"Alex");
+        var packedOnly = alex.count(new StubContainer(woodBox));
+        check("别人认领的指定木盒不抵扣本人的普通盒", packedOnly.isEmpty()
+                && !splitBoard.displayWithCarried("Alex",packedOnly).rows.getFirst().done());
+        var oneEmpty = alex.count(new StubContainer(woodBox, emptyBox));
+        check("另有空盒时建筑只计一个盒体", oneEmpty.equals(Map.of(generic,1)));
+        var storedBoxes = new HashMap<String,Integer>();
+        ContainerCounter.countContainer(new StubContainer(woodBox), storedBoxes, Set.of(generic, woodKey), Set.of(woodKey));
+        check("转存后木盒仍只算指定填充", storedBoxes.equals(Map.of(woodKey,1)));
+        var looseOnly = new ContainerCounter.Filter(Set.of("minecraft:stone"),Set.of(woodKey));
+        check("只收散料时跳过无关盒体签名", !looseOnly.needsSignature(generic));
+        var nestedItems = new HashMap<String,Integer>();
+        ContainerCounter.countMatching(new StubContainer(woodBox,stoneBox),nestedItems,looseOnly);
+        check("跳过签名仍统计盒内石头", nestedItems.equals(Map.of("minecraft:stone",3)));
         var inventoryBoard = new Board();
-        inventoryBoard.fillRows.add(new Board.Row(generic,1,0,null));
-        inventoryBoard.fillRows.add(new Board.Row(woodKey,1,0,null));
-        inventoryBoard.fillRows.add(new Board.Row("minecraft:stone",4,0,null));
-        var tracker = new cn.materialstockpile.client.CarriedInventory(inventoryBoard);
+        inventoryBoard.fillRows.add(new Board.Row(generic,1,0,List.of(new Board.Claim("Alex",1))));
+        inventoryBoard.fillRows.add(new Board.Row(woodKey,1,0,List.of(new Board.Claim("Alex",1))));
+        inventoryBoard.fillRows.add(new Board.Row("minecraft:stone",4,0,List.of(new Board.Claim("Alex",4))));
+        var tracker = new cn.materialstockpile.client.CarriedInventory(inventoryBoard,"Alex");
         var bag = tracker.count(new StubContainer(woodBox, stoneBox, new ItemStack(Items.STONE,1)));
-        var shown = inventoryBoard.displayWithCarried(bag);
+        var shown = inventoryBoard.displayWithCarried("Alex", bag);
         check("背包区分空盒与指定内容盒并计入盒内散料", !bag.containsKey(generic)
                 && shown.fillRows.get(1).done() && shown.fillRows.get(2).got()==4 && shown.fillTotalMissing()==1);
-        check("背包新增空盒后填充收齐", inventoryBoard.displayWithCarried(tracker.count(
+        check("背包新增空盒后填充收齐", inventoryBoard.displayWithCarried("Alex", tracker.count(
                 new StubContainer(emptyBox, woodBox, stoneBox, new ItemStack(Items.STONE,1)))).allComplete());
         check("装了木头的潜影盒带品种后缀", ItemSignature.hasVariant(woodKey));
         check("木头的和石头的不是同一个键", !woodKey.equals(stoneKey));
@@ -1697,18 +2146,21 @@ public final class VerifyMod {
         task.stored.put(wood, 7);
         task.stored.put(stone, 1);
         task.stored.put(apple, 3);
+        task.setClaim(stone,"Alex",1);
+        task.setClaim("fill",stone,"Alex",3);
+        task.setClaim("fill",apple,"Alex",5);
         Board b = Board.fromJson(task.snapshot().toJson());
         var counts = b.kindCounts();
         check("建筑2种填充2种，共用1种，总3种缺2种", counts.equals(new Board.KindCounts(3, 2, 2, 2))
                 && counts.shared() == 1 && task.totalRequiredKinds() == 3);
         check("任务目录也按品种去重", TaskList.fromJson(state.catalogue().toJson()).find(task.id).items() == 3);
         check("背包补足建筑后，填充不足仍缺同一品种",
-                b.displayWithCarried(Map.of(stone, 1, apple, 4)).kindCounts().equals(counts));
-        Board personal = b.displayWithCarried(Map.of(stone, 4, apple, 5));
+                b.displayWithCarried("Alex", Map.of(stone, 1, apple, 4)).kindCounts().equals(counts));
+        Board personal = b.displayWithCarried("Alex", Map.of(stone, 4, apple, 5));
         check("背包先补建筑再分给填充，同种材料只抵扣一次", personal.allComplete()
                 && personal.kindCounts().missing() == 0 && personal.rows.getFirst().carried() == 1
                 && personal.fillRows.getFirst().carried() == 3 && personal.fillRows.getFirst().stored() == 0);
-        check("同种物品少一个仍缺一个", b.displayWithCarried(Map.of(stone, 3, apple, 5)).fillTotalMissing() == 1);
+        check("同种物品少一个仍缺一个", b.displayWithCarried("Alex", Map.of(stone, 3, apple, 5)).fillTotalMissing() == 1);
         check("背包不写回原始快照或导出库存", b.kindCounts().equals(counts)
                 && Board.fromJson(personal.toJson()).kindCounts().equals(counts));
         task.stored.put(stone, 5);
@@ -1741,6 +2193,62 @@ public final class VerifyMod {
                 && large.totalRequiredKinds() == 9000);
     }
 
+    private static void checkClaimedInventory() {
+        String stone = "minecraft:stone";
+        String apple = "minecraft:apple";
+        var bag = Map.of(stone, 1043, apple, 202);
+        var items = new StubContainer(new ItemStack(Items.STONE, 20), new ItemStack(Items.APPLE, 8));
+        var task = new TaskData();
+        task.importNeeds(Map.of(stone, 4), Map.of(stone, 8, apple, 4), 1);
+        Board empty = task.snapshot();
+        check("未认领时背包1043个仍为0/4", empty.displayWithCarried("Alex", bag).totalMissing() == 4
+                && empty.displayWithCarried("Alex", bag).fillTotalMissing() == 12);
+        var noClaim = new cn.materialstockpile.client.CarriedInventory(empty, "Alex");
+        Container forbidden = (Container) java.lang.reflect.Proxy.newProxyInstance(Container.class.getClassLoader(),
+                new Class<?>[]{Container.class}, (p, m, args) -> { throw new AssertionError("inventory read: " + m); });
+        check("无人认领不读取任何背包槽位", noClaim.isEmpty() && noClaim.count(forbidden).isEmpty());
+        task.setClaim(stone, "Steve", 4);
+        task.setClaim("fill", apple, "Steve", 4);
+        task.setClaim("fill", stone, "Steve", 3);
+        task.setClaim("fill", stone, "Alex", 2);
+        Board board = Board.fromJson(task.snapshot().toJson());
+        var tracked = new cn.materialstockpile.client.CarriedInventory(board, "Alex");
+        check("只跟踪本人负责的物品", tracked.count(items).equals(Map.of(stone,20)));
+        check("旁观者不读取背包", new cn.materialstockpile.client.CarriedInventory(board, "Sam").count(forbidden).isEmpty());
+        Board personal = board.displayWithCarried("Alex", bag);
+        Board.Row own = personal.fillRows.stream().filter(r -> stone.equals(r.id())).findFirst().orElseThrow();
+        check("同物品跨页只计本人认领的填充行", personal.totalMissing() == 4
+                && personal.fillTotalMissing() == 10 && own.got() == 2 && own.missing() == 6 && !own.done());
+        check("两人分领不重复扣除已计入的背包", own.unclaimedMissing() == 3
+                && ClaimPlanner.allowedFor(own, "Alex") == 5
+                && ClaimPlanner.planFillMissing(List.of(own), "Alex").get(stone) == 5);
+        Board other = personal.displayWithCarried("Steve", Map.of(stone,6));
+        check("切换身份后只按新玩家背包分配", other.totalMissing() == 0 && other.fillTotalMissing() == 10
+                && other.rows.getFirst().carried() == 4 && !other.allComplete());
+        check("旁观者或无身份不继承背包", personal.displayWithCarried("Sam", bag).fillTotalMissing() == 12
+                && personal.displayWithCarried(null, bag).fillTotalMissing() == 12
+                && personal.displayWithCarried("", bag).fillTotalMissing() == 12);
+        check("取消本人认领成功", task.setClaim("fill",stone,"Alex",0) == null);
+        Board cancelled = Board.fromJson(task.snapshot().toJson());
+        check("取消认领后背包不变也回到仓库数量", cancelled.displayWithCarried("Alex",bag).fillTotalMissing() == 12
+                && new cn.materialstockpile.client.CarriedInventory(cancelled, "Alex").count(forbidden).isEmpty());
+        task.stored.put(stone, 3);
+        Board deposited = task.snapshot();
+        Board.Row claim = deposited.displayWithCarried("Steve",bag).rows.getFirst();
+        check("缺口只有1时最多抵扣1个", claim.stored() == 3 && claim.carried() == 1 && claim.got() == 4);
+        check("旁观者只看到仓库实际数量", deposited.displayWithCarried("Alex",bag).rows.getFirst().got() == 3);
+        Board over = new Board();
+        over.rows.add(new Board.Row(stone,4,1043,List.of(new Board.Claim("Alex",4))));
+        var capped = over.displayWithCarried("Alex",bag).rows.getFirst();
+        check("仓库超额列表显示4/4且保留真实库存", capped.progressCount() == 4 && capped.stored() == 1043
+                && capped.carried() == 0 && new cn.materialstockpile.client.CarriedInventory(over,"Alex").isEmpty());
+        over.rows.clear();
+        over.rows.add(new Board.Row(stone,4,0,List.of(new Board.Claim("Alex",4))));
+        over.ignored.add(stone);
+        check("已忽略的认领不再检测", new cn.materialstockpile.client.CarriedInventory(over,"Alex").count(forbidden).isEmpty()
+                && over.displayWithCarried("Alex",bag).totalStored() == 0 && over.displayWithCarried("Alex",bag).rows.getFirst().got()==0);
+    }
+
     private static void checkFillProgress() {
         StockpileState state = new StockpileState();
         TaskData task = state.ensureTask("fill-progress");
@@ -1754,36 +2262,36 @@ public final class VerifyMod {
         Board board = Board.fromJson(task.snapshot().toJson());
         Board.Row row = board.sortedFillDisplay().getFirst();
         check("仓库3个并认领5个仍缺5个", row.got()==3 && !row.done() && row.missing()==5);
-        var partial = board.displayWithCarried(Map.of(b, 4));
+        var partial = board.displayWithCarried("Alex", Map.of(b, 4));
         check("仓库3背包4仍缺1且不打勾", partial.fillTotalMissing()==1 && !partial.fillRows.getFirst().done()
                 && partial.fillProgress()==0.875 && partial.pendingFillByNeed().size()==1);
-        var personal = board.displayWithCarried(Map.of(b, 5));
+        var personal = board.displayWithCarried("Alex", Map.of(b, 5));
         var combined = personal.sortedFillDisplay().getFirst();
         check("仓库3背包5个人8/8打勾", combined.got()==8 && combined.done()
                 && combined.stored()==3 && combined.carried()==5 && personal.fillProgress()==1
                 && personal.pendingFillByNeed().isEmpty() && personal.allComplete());
-        check("失去背包物品重新出现且不累加", board.displayWithCarried(Map.of(b, 2)).fillTotalMissing()==3
-                && board.displayWithCarried(Map.of()).fillTotalMissing()==5);
+        check("失去背包物品重新出现且不累加", board.displayWithCarried("Alex", Map.of(b, 2)).fillTotalMissing()==3
+                && board.displayWithCarried("Alex", Map.of()).fillTotalMissing()==5);
         for (int stored = 0; stored <= 3; stored++) {
             Board moving = new Board();
-            moving.fillRows.add(new Board.Row(b,12,stored,List.of()));
-            Board transfer = moving.displayWithCarried(Map.of(b,3-stored));
+            moving.fillRows.add(new Board.Row(b,12,stored,List.of(new Board.Claim("Alex",12))));
+            Board transfer = moving.displayWithCarried("Alex", Map.of(b,3-stored));
             check("3 个物品在背包和仓库间分配，入库 " + stored + " 后仍缺 9", transfer.fillTotalMissing()==9
                     && !transfer.fillRows.getFirst().done());
         }
         Board fillOnly = new Board();
-        fillOnly.fillRows.add(new Board.Row("minecraft:dragon_head",12,0,List.of()));
-        fillOnly.fillRows.add(new Board.Row("minecraft:heavy_core",12,0,List.of()));
-        fillOnly.fillRows.add(new Board.Row("minecraft:stone",11,0,List.of()));
-        var view = fillOnly.displayWithCarried(Map.of("minecraft:dragon_head",11));
+        fillOnly.fillRows.add(new Board.Row("minecraft:dragon_head",12,0,List.of(new Board.Claim("Alex",12))));
+        fillOnly.fillRows.add(new Board.Row("minecraft:heavy_core",12,0,List.of(new Board.Claim("Alex",12))));
+        fillOnly.fillRows.add(new Board.Row("minecraft:stone",11,0,List.of(new Board.Claim("Alex",11))));
+        var view = fillOnly.displayWithCarried("Alex", Map.of("minecraft:dragon_head",11));
         check("未齐材料按需求和ID固定顺序", view.pendingFillByNeed().getFirst().id().equals("minecraft:dragon_head")
                 && view.sortedFillDisplay().getFirst().id().equals("minecraft:dragon_head")
                 && view.pendingFillByNeed().getFirst().missing()==1);
-        var complete = fillOnly.displayWithCarried(Map.of("minecraft:dragon_head",12));
+        var complete = fillOnly.displayWithCarried("Alex", Map.of("minecraft:dragon_head",12));
         check("填充收齐后从HUD移除且在详情末尾保留勾", complete.pendingFillByNeed().size()==2
                 && complete.sortedFillDisplay().getLast().done());
         fillOnly.fillIgnored.add("minecraft:stone");
-        check("已忽略的填充行不占用背包", fillOnly.displayWithCarried(Map.of("minecraft:stone",11))
+        check("已忽略的填充行不占用背包", fillOnly.displayWithCarried("Alex", Map.of("minecraft:stone",11))
                 .sortedFillDisplay().getLast().carried()==0);
         check("建筑100%，填充37.5%", board.progress() == 1 && board.fillProgress() == 0.375
                 && ItemIds.formatPercent(board.fillProgress()).equals("37.5%"));
@@ -1884,6 +2392,35 @@ public final class VerifyMod {
         int[] scrolled = RowBand.range(100, 116, listTop, 20, rowHeight, count);
         check("滚动后行号跟着偏移", scrolled[0] == 1 && scrolled[1] == 2);
 
+        var first = RowBand.start(107, listTop, 0);
+        int[] down = RowBand.range(first.screenY(listTop, 32), 107, listTop, 32, rowHeight, count);
+        check("按住 Shift 向下滚两行仍保留第一行起点", down[0] == 0 && down[1] == 2);
+        var last = RowBand.start(107, listTop, 144);
+        int[] up = RowBand.range(last.screenY(listTop, 0), 107, listTop, 0, rowHeight, count);
+        check("从末行反向滚回首行框选全部", up[0] == 0 && up[1] == count - 1);
+        var middle = RowBand.start(107, listTop, 73);
+        int[] shifted = RowBand.range(middle.screenY(111, 99), 122, 111, 99, rowHeight, count);
+        check("半行偏移和面板顶边变化后起点不丢失", shifted[0] == 4 && shifted[1] == 6);
+
+        for (String list : List.of("block", "fill")) {
+            TaskData task = new TaskData();
+            String stone = "minecraft:stone";
+            task.importNeeds(Map.of(stone, 8), Map.of(stone, 8), 1);
+            task.setClaim(list, stone, "Alex", 2);
+            task.setClaim(list, stone, "Steve", 6);
+            task.setIgnored(list, stone, true);
+            Board board = task.snapshot();
+            var rows = "fill".equals(list) ? board.sortedFillDisplay() : board.sortedForDisplay();
+            var release = ClaimPlanner.planRelease(rows, "Alex");
+            check(list + " 模式忽略后可单独撤销本人认领", release.equals(Map.of(stone, 0))
+                    && task.setClaim(list, stone, "Alex", release.get(stone)) == null);
+            task.setIgnored(list, stone, false);
+            Board restored = task.snapshot();
+            var row = ("fill".equals(list) ? restored.fillRows : restored.rows).getFirst();
+            check(list + " 恢复后仅保留他人认领", row.claimBy("Alex") == 0
+                    && row.claimBy("Steve") == 6 && row.unclaimedMissing() == 2);
+        }
+
         int[] reversed = RowBand.range(140, 100, listTop, 0, rowHeight, count);
         check("从下往上拖结果一致", reversed[0] == partial[0] && reversed[1] == partial[1]);
 
@@ -1930,7 +2467,7 @@ public final class VerifyMod {
     private static final String[] CONFIG_HUD_OPTIONS = {
             "hudEnabled", "countCarried", "countContainerContents", "hudOnlyMyClaims", "hudClaimsFirst",
             "hudShowIcons", "hudShowBar",
-            "hudRows", "hudScale", "hudAnchor", "hudMarginX", "hudMarginY"};
+            "hudRows", "hudScale", "hudAnchor", "hudMarginX", "hudMarginY", "collectCurrentPage", "collectOnlyMyClaims", "completionNotice"};
 
     private static void checkConfigPanel() {
         // 1) 语言键：面板每一项都要有名字和说明，否则界面会显示成原始 key

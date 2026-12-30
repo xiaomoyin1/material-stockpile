@@ -24,10 +24,38 @@ import net.minecraft.world.item.component.ItemContainerContents;
  * <p>不依赖任何客户端模组，所以服务端能直接用。
  */
 public final class ContainerCounter {
-    public static final int MAX_DEPTH = 3;
+    public static final int MAX_DEPTH = ItemSignature.MAX_DEPTH;
 
     private static int sum(int a, int b) {
         return (int) Math.min(Integer.MAX_VALUE, (long) a + b);
+    }
+
+    /** 每次切换任务或认领范围时构建一次。只有需要区分盒体时才计算内容签名。 */
+    public static final class Filter {
+        private final Set<String> tracked;
+        private final Set<String> exact;
+        private final Set<String> variants = new java.util.HashSet<>();
+
+        public Filter(Set<String> tracked, Set<String> exact) {
+            this.tracked = tracked;
+            this.exact = exact;
+            if (tracked == null) return;
+            for (String key : tracked) {
+                if (ItemSignature.hasVariant(key)) variants.add(ItemSignature.baseId(key));
+                else if (exact.contains(key)) variants.add(key);
+            }
+            // 自己只认领普通盒，但别人的填充清单要求特定内容时也要区分。
+            for (String key : exact) {
+                if (ItemSignature.hasVariant(key)) {
+                    String base = ItemSignature.baseId(key);
+                    if (tracked.contains(base)) variants.add(base);
+                }
+            }
+        }
+
+        public boolean needsSignature(String id) {
+            return tracked == null || variants.contains(id);
+        }
     }
 
     private ContainerCounter() {
@@ -40,22 +68,27 @@ public final class ContainerCounter {
     /** 对填充物严格区分空盒和带内容的盒。同一盒子只能贡献一次本体。 */
     public static void countContainer(Container container, Map<String, Integer> out, Set<String> filter,
                                       Set<String> exact) {
+        countMatching(container, out, new Filter(filter, exact));
+    }
+
+    public static void countMatching(Container container, Map<String, Integer> out, Filter match) {
         if (container == null || out == null) {
             return;
         }
         int size = container.getContainerSize();
         for (int i = 0; i < size; i++) {
-            addStack(container.getItem(i), out, filter, 0, exact);
+            addStack(container.getItem(i), out, match, 0);
         }
     }
 
     /** 单个物品堆叠（含其内部容器内容）计入 out。 */
     public static void addStack(ItemStack stack, Map<String, Integer> out, Set<String> filter, int depth) {
-        addStack(stack, out, filter, depth, Set.of());
+        addStack(stack, out, new Filter(filter, Set.of()), depth);
     }
 
-    private static void addStack(ItemStack stack, Map<String, Integer> out, Set<String> filter,
-                                 int depth, Set<String> exact) {
+    private static void addStack(ItemStack stack, Map<String, Integer> out, Filter match, int depth) {
+        Set<String> filter = match.tracked;
+        Set<String> exact = match.exact;
         if (stack == null || stack.isEmpty() || out == null) {
             return;
         }
@@ -64,12 +97,13 @@ public final class ContainerCounter {
         ItemContainerContents containerContents = stack.get(DataComponents.CONTAINER);
         BundleContents bundleContents = stack.get(DataComponents.BUNDLE_CONTENTS);
         boolean mayContain = containerContents != null || bundleContents != null;
-        String variant = mayContain ? ItemSignature.keyOf(stack) : id;
+        String variant = mayContain && match.needsSignature(id) ? ItemSignature.keyOf(stack) : id;
         boolean packed = ItemSignature.hasVariant(variant);
         if (packed && (filter == null || filter.contains(variant))) {
             out.merge(variant, stack.getCount(), ContainerCounter::sum);
         }
-        if ((!packed || (!exact.contains(id) && (filter == null || !filter.contains(variant))))
+        if ((!packed || (!exact.contains(id) && !exact.contains(variant)
+                && (filter == null || !filter.contains(variant))))
                 && (filter == null || filter.contains(id))) {
             out.merge(id, stack.getCount(), ContainerCounter::sum);
         }
@@ -80,7 +114,7 @@ public final class ContainerCounter {
 
         if (containerContents != null) {
             for (ItemStack inner : containerContents.nonEmptyItemCopyStream().toList()) {
-                addStack(inner, out, filter, depth + 1, exact);
+                addStack(inner, out, match, depth + 1);
             }
         }
 

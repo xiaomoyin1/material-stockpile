@@ -14,6 +14,10 @@ public final class ClientOps {
     public static final String ADD_FILL = "add_fill";
     public static final String MULTIPLIER = "multiplier";
     public static final String REGION = "region";
+    // 使用独立动作，旧服务端即使收到也不会误改共享仓库。
+    public static final String PAGE_REGION = "page_region";
+    public static final String CLEAR_REGION = "clear_region";
+    public static final String LOCK_REGION = "lock_region";
     public static final String SELECT = "select";
     public static final String DELETE = "delete";
     public static final String CLAIM = "claim";
@@ -45,8 +49,16 @@ public final class ClientOps {
 
     /** 刚进服 / 断线重连后拉一次任务目录和自己选中的那份。 */
     public static String hello() {
+        return hello("", 0, 0);
+    }
+
+    public static String hello(String id, long revision, long catalogueRevision) {
         JsonObject root = new JsonObject();
         root.addProperty("op", HELLO);
+        root.addProperty("delta", 1);
+        root.addProperty("id", id);
+        root.addProperty("rev", revision);
+        root.addProperty("catalogueRev", catalogueRevision);
         return root.toString();
     }
 
@@ -143,8 +155,16 @@ public final class ClientOps {
 
     /** 用 Litematica 的选区框定这份任务的仓库区域。 */
     public static String region(String id, String dim, int[] box) {
+        return region(id, null, dim, box);
+    }
+
+    public static String region(String id, String list, String dim, int[] box) {
         JsonObject root = new JsonObject();
-        root.addProperty("op", REGION);
+        root.addProperty("op", list == null ? REGION : PAGE_REGION);
+        if (list != null) {
+            root.addProperty("list", list);
+            root.addProperty("lockAfterBind", true);
+        }
         root.addProperty("id", id == null ? "" : id);
         root.addProperty("dim", dim);
         JsonArray boxArray = new JsonArray();
@@ -236,9 +256,35 @@ public final class ClientOps {
         return root.toString();
     }
     /** 让服务端重新清点这份任务的仓库。 */
+    /** 锁定使用明确的目标状态。快照过期时不能对换过位置的仓库执行操作。 */
+    public static String lockRegion(Board board, boolean fill, boolean lock) {
+        JsonObject root = new JsonObject();
+        root.addProperty("op", LOCK_REGION);
+        root.addProperty("id", board.id);
+        root.addProperty("list", fill ? LIST_FILL : LIST_BLOCK);
+        root.addProperty("lock", lock);
+        root.addProperty("lockRev", board.lockRevision);
+        root.addProperty("separate", board.separateRegions());
+        root.add("area", board.region(fill).toJson(false));
+        return root.toString();
+    }
+
+    public static String clearRegion(String id, String list) {
+        JsonObject root = new JsonObject();
+        root.addProperty("op", CLEAR_REGION);
+        root.addProperty("id", id);
+        root.addProperty("list", list);
+        return root.toString();
+    }
+
     public static String refresh(String id) {
+        return refresh(id, null);
+    }
+
+    public static String refresh(String id, String list) {
         JsonObject root = new JsonObject();
         root.addProperty("op", REFRESH);
+        if (list != null) root.addProperty("list", list);
         root.addProperty("id", id == null ? "" : id);
         return root.toString();
     }

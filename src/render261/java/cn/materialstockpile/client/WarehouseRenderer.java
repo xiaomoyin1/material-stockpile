@@ -3,7 +3,6 @@ package cn.materialstockpile.client;
 import fi.dy.masa.malilib.interfaces.IRenderer;
 import fi.dy.masa.malilib.render.RenderUtils;
 import fi.dy.masa.malilib.util.data.Color4f;
-import net.minecraft.core.BlockPos;
 import fi.dy.masa.malilib.render.MaLiLibPipelines;
 import fi.dy.masa.malilib.render.RenderContext;
 
@@ -25,7 +24,9 @@ final class WarehouseRenderer implements IRenderer {
         if (boxes.isEmpty()) return;
         try (var context = new RenderContext(() -> "Stockpile containers", MaLiLibPipelines.DEBUG_LINES_MASA_SIMPLE_NO_DEPTH_NO_CULL)) {
             var builder = context.getBuilder();
-            for (BlockPos pos : boxes) {
+            for (var box : boxes) {
+                if (arg3 != null && !arg3.isVisible(box.bounds())) continue;
+                var pos = box.pos();
                 RenderUtils.drawBlockBoundingBoxOutlinesBatchedLinesSimple(pos, GOLD, 0.003, 2.0F, builder);
             }
             try (var mesh = builder.build()) {
